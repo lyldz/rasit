@@ -1,0 +1,86 @@
+package com.lyldz.rasit.data.local
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.lyldz.rasit.data.model.ForecastModel
+import com.lyldz.rasit.data.model.ServerPreset
+import com.lyldz.rasit.data.model.Settings
+import com.lyldz.rasit.data.model.TempUnit
+import com.lyldz.rasit.data.model.ThemeMode
+import com.lyldz.rasit.data.model.WindUnit
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import java.io.IOException
+
+object PrefKeys {
+    val THEME = stringPreferencesKey("settings_theme")
+    val TEMP_UNIT = stringPreferencesKey("settings_temp_unit")
+    val WIND_UNIT = stringPreferencesKey("settings_wind_unit")
+    val MODEL = stringPreferencesKey("settings_model")
+    val SERVER_PRESET = stringPreferencesKey("settings_server_preset")
+    val CUSTOM_SERVER_URL = stringPreferencesKey("settings_custom_server_url")
+    val GEO_ENABLED = booleanPreferencesKey("settings_geo_enabled")
+    val CUSTOM_GEOCODING_URL = stringPreferencesKey("settings_custom_geocoding_url")
+    val NOTIFICATIONS_ENABLED = booleanPreferencesKey("settings_notifications_enabled")
+    val RAIN_THRESHOLD = intPreferencesKey("settings_rain_threshold")
+    val SEVERE_WEATHER_ENABLED = booleanPreferencesKey("settings_severe_enabled")
+
+    val SAVED_CITIES = stringPreferencesKey("saved_cities")
+    val SELECTED_CITY = stringPreferencesKey("selected_city")
+
+    val ALERT_LAST_RAIN_AT = stringPreferencesKey("alert_last_rain_at")
+    val ALERT_LAST_RAIN_SIG = stringPreferencesKey("alert_last_rain_sig")
+    val ALERT_LAST_SEVERE_AT = stringPreferencesKey("alert_last_severe_at")
+    val ALERT_LAST_SEVERE_SIG = stringPreferencesKey("alert_last_severe_sig")
+}
+
+private fun <T : Enum<T>> String?.toEnum(values: Array<T>, default: T): T =
+    this?.let { name -> values.firstOrNull { it.name == name } } ?: default
+
+fun Preferences.toSettings(): Settings = Settings(
+    theme = this[PrefKeys.THEME].toEnum(ThemeMode.values(), ThemeMode.SYSTEM),
+    tempUnit = this[PrefKeys.TEMP_UNIT].toEnum(TempUnit.values(), TempUnit.CELSIUS),
+    windUnit = this[PrefKeys.WIND_UNIT].toEnum(WindUnit.values(), WindUnit.KMH),
+    model = this[PrefKeys.MODEL].toEnum(ForecastModel.values(), ForecastModel.AUTO),
+    serverPreset = this[PrefKeys.SERVER_PRESET].toEnum(ServerPreset.values(), ServerPreset.OWN),
+    customServerUrl = this[PrefKeys.CUSTOM_SERVER_URL] ?: "",
+    geoEnabled = this[PrefKeys.GEO_ENABLED] ?: true,
+    customGeocodingUrl = this[PrefKeys.CUSTOM_GEOCODING_URL] ?: "",
+    notificationsEnabled = this[PrefKeys.NOTIFICATIONS_ENABLED] ?: true,
+    rainThresholdPercent = (this[PrefKeys.RAIN_THRESHOLD] ?: 50).coerceIn(5, 95),
+    severeWeatherEnabled = this[PrefKeys.SEVERE_WEATHER_ENABLED] ?: true
+)
+
+class SettingsRepository(private val dataStore: DataStore<Preferences>) {
+
+    val settings: Flow<Settings> = dataStore.data
+        .catch { error ->
+            if (error is IOException) emit(emptyPreferences()) else throw error
+        }
+        .map { it.toSettings() }
+        .distinctUntilChanged()
+
+    suspend fun update(transform: (Settings) -> Settings) {
+        dataStore.edit { prefs ->
+            val next = transform(prefs.toSettings())
+            prefs[PrefKeys.THEME] = next.theme.name
+            prefs[PrefKeys.TEMP_UNIT] = next.tempUnit.name
+            prefs[PrefKeys.WIND_UNIT] = next.windUnit.name
+            prefs[PrefKeys.MODEL] = next.model.name
+            prefs[PrefKeys.SERVER_PRESET] = next.serverPreset.name
+            prefs[PrefKeys.CUSTOM_SERVER_URL] = next.customServerUrl
+            prefs[PrefKeys.GEO_ENABLED] = next.geoEnabled
+            prefs[PrefKeys.CUSTOM_GEOCODING_URL] = next.customGeocodingUrl
+            prefs[PrefKeys.NOTIFICATIONS_ENABLED] = next.notificationsEnabled
+            prefs[PrefKeys.RAIN_THRESHOLD] = next.rainThresholdPercent.coerceIn(5, 95)
+            prefs[PrefKeys.SEVERE_WEATHER_ENABLED] = next.severeWeatherEnabled
+        }
+    }
+}

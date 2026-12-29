@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Rasıt</string>
+    <string name="widget_small_label">Rasıt Küçük</string>
+    <string name="widget_medium_label">Rasıt Orta</string>
+    <string name="widget_small_description">Anlık sıcaklık, durum ve şehir</string>
+    <string name="widget_medium_description">Anlık sıcaklık ve önümüzdeki saatler</string>
+</resources>

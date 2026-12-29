@@ -1,0 +1,407 @@
+package com.lyldz.rasit.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.lyldz.rasit.RasitApplication
+import com.lyldz.rasit.data.cache.CacheFreshness
+import com.lyldz.rasit.data.cities.CitySearch
+import com.lyldz.rasit.data.cities.TurkeyCity
+import com.lyldz.rasit.data.model.CachedWeather
+import com.lyldz.rasit.data.model.RadarFrame
+import com.lyldz.rasit.data.model.SavedCity
+import com.lyldz.rasit.data.model.Settings
+import com.lyldz.rasit.data.model.WeatherError
+import com.lyldz.rasit.data.model.WeatherException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class HomeState(
+    val city: SavedCity? = null,
+    val cached: CachedWeather? = null,
+    val isLoading: Boolean = false,
+    val isRefreshing: Boolean = false,
+    val error: WeatherError? = null
+)
+
+data class SearchState(
+    val query: String = "",
+    val localResults: List<TurkeyCity> = emptyList(),
+    val externalResults: List<SavedCity> = emptyList(),
+    val externalLoading: Boolean = false,
+    val externalError: String? = null
+)
+
+data class RadarState(
+    val frames: List<RadarFrame> = emptyList(),
+    val selectedIndex: Int = 0,
+    val isPlaying: Boolean = false,
+    val isLoading: Boolean = false,
+    val error: WeatherError? = null,
+    val loadedOnce: Boolean = false
+)
+
+class RasitViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val container = (application as RasitApplication).container
+    private val settingsRepository = container.settingsRepository
+    private val cityRepository = container.cityRepository
+
+    val radarTileSource: com.lyldz.rasit.data.model.RadarTileSource get() = container.radarTileSource
+
+    val settings: StateFlow<Settings> = settingsRepository.settings
+        .stateIn(viewModelScope, SharingStarted.Eagerly, Settings())
+
+    val cities: StateFlow<List<SavedCity>> = cityRepository.cities
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val selectedCityId: StateFlow<String?> = cityRepository.selectedCityId
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val _home = MutableStateFlow(HomeState())
+    val home: StateFlow<HomeState> = _home.asStateFlow()
+
+    private val _search = MutableStateFlow(SearchState())
+    val search: StateFlow<SearchState> = _search.asStateFlow()
+
+    private val _radar = MutableStateFlow(RadarState())
+    val radar: StateFlow<RadarState> = _radar.asStateFlow()
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    private val _locationBusy = MutableStateFlow(false)
+    val locationBusy: StateFlow<Boolean> = _locationBusy.asStateFlow()
+
+    private val _initialized = MutableStateFlow(false)
+    val initialized: StateFlow<Boolean> = _initialized.asStateFlow()
+
+    private var selectedCity: SavedCity? = null
+    private var refreshJob: Job? = null
+    private var searchJob: Job? = null
+    private var radarJob: Job? = null
+    private var settingsInitialized = false
+    private var lastSettings = Settings()
+
+    init {
+        viewModelScope.launch {
+            settingsRepository.settings.collect { current ->
+                val relevantChange = settingsInitialized && (
+                    current.model != lastSettings.model ||
+                        current.serverPreset != lastSettings.serverPreset ||
+                        current.customServerUrl != lastSettings.customServerUrl
+                    )
+                settingsInitialized = true
+                lastSettings = current
+                if (relevantChange) refreshHome(force = true)
+            }
+        }
+        viewModelScope.launch {
+            combine(cityRepository.cities, cityRepository.selectedCityId) { list, id -> list to id }
+                .collect { (list, id) ->
+                    val city = list.firstOrNull { it.id == id } ?: list.firstOrNull()
+                    val current = selectedCity
+                    when {
+                        city == null -> {
+                            selectedCity = null
+                            refreshJob?.cancel()
+                            _home.value = HomeState()
+                        }
+                        current == null || current.id != city.id ||
+                            current.latitude != city.latitude || current.longitude != city.longitude -> {
+                            selectedCity = city
+                            loadCity(city)
+                        }
+                        else -> {
+                            _home.update { if (it.city != null) it.copy(city = city) else it }
+                        }
+                    }
+                    _initialized.value = true
+                }
+        }
+    }
+
+    private fun loadCity(city: SavedCity) {
+        refreshJob?.cancel()
+        _home.value = HomeState(
+            city = city,
+            cached = null,
+            isLoading = true,
+            isRefreshing = true,
+            error = null
+        )
+        refreshJob = viewModelScope.launch {
+            val cached = container.weatherRepository.loadCached(city.id)
+            if (selectedCity?.id != city.id) return@launch
+            if (cached != null) {
+                _home.update { it.copy(cached = cached, isLoading = false) }
+            }
+            refreshCity(city)
+        }
+    }
+
+    private suspend fun refreshCity(city: SavedCity) {
+        val settingsNow = settingsRepository.settings.first()
+        val outcome = container.weatherRepository.refresh(city, settingsNow)
+        val active = selectedCity
+        if (active?.id != city.id || active.latitude != city.latitude || active.longitude != city.longitude) return
+        val current = _home.value
+        val cached = outcome.cached ?: current.cached
+        _home.value = current.copy(
+            city = city,
+            cached = cached,
+            isLoading = false,
+            isRefreshing = false,
+            error = outcome.error
+        )
+        if (outcome.error == null && outcome.cached != null) {
+            container.widgetUpdater.updateAll()
+        }
+    }
+
+    fun refreshHome(force: Boolean = true) {
+        val city = selectedCity ?: return
+        if (!force && CacheFreshness.isFresh(
+                _home.value.cached?.fetchedAt,
+                System.currentTimeMillis(),
+                CacheFreshness.OPEN_REFRESH_MS
+            )
+        ) return
+        refreshJob?.cancel()
+        _home.update { it.copy(isRefreshing = true, error = null) }
+        refreshJob = viewModelScope.launch {
+            if (_home.value.cached == null) _home.update { it.copy(isLoading = true) }
+            refreshCity(city)
+        }
+    }
+
+    /** Uygulamaya dönüldüğünde önbellek 15 dakikadan eskiyse yeniler. */
+    fun refreshIfStale() {
+        val city = selectedCity ?: return
+        val state = _home.value
+        if (state.isLoading || state.isRefreshing) return
+        if (CacheFreshness.needsRefresh(
+                state.cached?.fetchedAt,
+                System.currentTimeMillis(),
+                CacheFreshness.OPEN_REFRESH_MS
+            )
+        ) {
+            refreshHome(force = true)
+        }
+    }
+
+    fun updateSettings(transform: (Settings) -> Settings) {
+        viewModelScope.launch {
+            settingsRepository.update(transform)
+        }
+    }
+
+    fun addCity(city: SavedCity) {
+        viewModelScope.launch {
+            val added = cityRepository.addCity(city, select = true)
+            _message.value = if (added) "${city.name} eklendi." else "${city.name} zaten kayıtlı."
+            clearSearch()
+        }
+    }
+
+    fun removeCity(city: SavedCity) {
+        viewModelScope.launch {
+            cityRepository.removeCity(city.id)
+            container.weatherCacheStore.remove(city.id)
+            _message.value = "${city.name} kaldırıldı."
+        }
+    }
+
+    fun moveCity(id: String, delta: Int) {
+        viewModelScope.launch { cityRepository.moveCity(id, delta) }
+    }
+
+    fun selectCity(id: String) {
+        viewModelScope.launch { cityRepository.selectCity(id) }
+    }
+
+    fun onSearchQueryChange(query: String) {
+        searchJob?.cancel()
+        val local = container.turkeyCities.search(query)
+        _search.value = SearchState(
+            query = query,
+            localResults = local,
+            externalResults = emptyList(),
+            externalLoading = false,
+            externalError = null
+        )
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return
+        searchJob = viewModelScope.launch {
+            val currentSettings = settingsRepository.settings.first()
+            if (!currentSettings.geoEnabled) return@launch
+            currentSettings.customGeocodingValidationError()?.let { validationError ->
+                if (_search.value.query == query) {
+                    _search.update { it.copy(externalError = validationError) }
+                }
+                return@launch
+            }
+            _search.update { it.copy(externalLoading = true, externalError = null) }
+            delay(350)
+            try {
+                val source = container.geocodingDataSourceFactory(currentSettings)
+                val results = source.search(trimmed, 8)
+                if (_search.value.query != query) return@launch
+                val existingIds = cities.value.map { it.id }.toSet()
+                val localNames = container.turkeyCities.search(query, 30)
+                    .map { CitySearch.normalize(it.name) }
+                    .toSet()
+                val filtered = results.filter {
+                    it.id !in existingIds && CitySearch.normalize(it.name) !in localNames
+                }
+                _search.update {
+                    it.copy(externalResults = filtered, externalLoading = false, externalError = null)
+                }
+            } catch (_: WeatherException) {
+                if (_search.value.query == query) {
+                    _search.update {
+                        it.copy(
+                            externalResults = emptyList(),
+                            externalLoading = false,
+                            externalError = "Ek şehir araması şu an yanıt vermiyor."
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                if (_search.value.query == query) {
+                    _search.update {
+                        it.copy(
+                            externalResults = emptyList(),
+                            externalLoading = false,
+                            externalError = "Ek şehir araması şu an yanıt vermiyor."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearSearch() {
+        searchJob?.cancel()
+        _search.value = SearchState()
+    }
+
+    fun consumeMessage() {
+        _message.value = null
+    }
+
+    fun useCurrentLocation() {
+        if (_locationBusy.value) return
+        viewModelScope.launch {
+            _locationBusy.value = true
+            try {
+                val point = container.locationProvider.currentLocation()
+                if (point == null) {
+                    _message.value = "Konum alınamadı. Şehri listeden seçebilirsiniz."
+                } else {
+                    val nearest = container.turkeyCities.nearest(point.latitude, point.longitude)
+                    val region = nearest?.let {
+                        val districtPart = if (it.province != it.name) "${it.name}, ${it.province}" else it.name
+                        "$districtPart, Türkiye"
+                    } ?: ""
+                    val gpsCity = SavedCity(
+                        id = GPS_CITY_ID,
+                        name = "Mevcut Konum",
+                        region = region,
+                        country = "Türkiye",
+                        latitude = point.latitude,
+                        longitude = point.longitude,
+                        isGps = true
+                    )
+                    cityRepository.updateGpsCity(gpsCity)
+                    _message.value = "Konum güncellendi."
+                }
+            } finally {
+                _locationBusy.value = false
+            }
+        }
+    }
+
+    fun onLocationPermissionDenied() {
+        _message.value = "Konum izni verilmedi. Şehri listeden seçebilirsiniz."
+    }
+
+    fun loadRadar(force: Boolean = false) {
+        if (!force && (_radar.value.loadedOnce || _radar.value.isLoading)) return
+        radarJob?.cancel()
+        _radar.update { it.copy(isLoading = true, error = null) }
+        radarJob = viewModelScope.launch {
+            try {
+                val frames = container.radarTileSource.fetchFrames()
+                val previousTime = _radar.value.frames.getOrNull(_radar.value.selectedIndex)?.timeSeconds
+                val keptIndex = if (previousTime != null) {
+                    frames.indexOfFirst { it.timeSeconds == previousTime }
+                } else {
+                    -1
+                }
+                val index = if (keptIndex >= 0) keptIndex else (frames.size - 1).coerceAtLeast(0)
+                _radar.value = RadarState(
+                    frames = frames,
+                    selectedIndex = index,
+                    isPlaying = false,
+                    isLoading = false,
+                    error = null,
+                    loadedOnce = true
+                )
+            } catch (e: WeatherException) {
+                _radar.update { it.copy(isLoading = false, error = e.error, loadedOnce = true) }
+            } catch (_: Exception) {
+                _radar.update { it.copy(isLoading = false, error = WeatherError.Network, loadedOnce = true) }
+            }
+        }
+    }
+
+    fun selectRadarFrame(index: Int) {
+        _radar.update { state ->
+            if (state.frames.isEmpty()) state
+            else state.copy(
+                selectedIndex = index.coerceIn(0, state.frames.lastIndex),
+                isPlaying = false
+            )
+        }
+    }
+
+    fun toggleRadarPlayback() {
+        _radar.update { state ->
+            if (state.frames.size <= 1) state else state.copy(isPlaying = !state.isPlaying)
+        }
+    }
+
+    fun advanceRadarFrame() {
+        _radar.update { state ->
+            if (!state.isPlaying || state.frames.isEmpty()) state
+            else state.copy(selectedIndex = (state.selectedIndex + 1) % state.frames.size)
+        }
+    }
+
+    fun pauseRadar() {
+        _radar.update { it.copy(isPlaying = false) }
+    }
+
+    companion object {
+        const val GPS_CITY_ID = "gps"
+    }
+}
+
+class RasitViewModelFactory(private val application: Application) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        return RasitViewModel(application) as T
+    }
+}
