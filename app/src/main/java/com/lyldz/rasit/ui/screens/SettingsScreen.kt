@@ -246,7 +246,6 @@ fun SettingsScreen(
                     Spacer(Modifier.height(4.dp))
                     ServerPreset.values().forEach { preset ->
                         val detail = when (preset) {
-                            ServerPreset.OWN -> "Tailnet · ${ServerDefaults.OWN_BASE_URL.removePrefix("https://")}"
                             ServerPreset.OPEN_METEO -> "Varsayılan · api.open-meteo.com"
                             ServerPreset.CUSTOM -> "Kendi Open-Meteo adresiniz"
                         }
@@ -258,14 +257,6 @@ fun SettingsScreen(
                                 serverError = null
                                 onUpdate { it.copy(serverPreset = preset) }
                             }
-                        )
-                    }
-                    if (settings.serverPreset == ServerPreset.OWN) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Bu seçenek Tailscale üzerinden kendi sunucunuza bağlanır. Tailscale kapalıysa bağlantı kurulamaz; bunun yerine Open-Meteo'yu seçebilirsiniz.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.muted
                         )
                     }
                     if (settings.serverPreset == ServerPreset.OPEN_METEO) {

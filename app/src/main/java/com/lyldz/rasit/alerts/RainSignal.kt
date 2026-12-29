@@ -7,6 +7,10 @@ import com.lyldz.rasit.data.model.HourlyPoint
  * `precipitation_probability` döndürmediğinde yağış miktarı ve hava kodu yedeği kullanılır.
  */
 object RainSignal {
+    private val HEAVY_PRECIPITATION_CODES = setOf(
+        63, 65, 66, 67, 75, 80, 81, 82, 86, 95, 96, 99
+    )
+
     fun isRainWeatherCode(code: Int?): Boolean = when (code) {
         null -> false
         in 51..67, in 71..82, in 85..86, in 95..99 -> true
@@ -18,9 +22,11 @@ object RainSignal {
         hour.precipitationProbability?.let { return it.coerceIn(0, 100) }
         val mm = hour.precipitationMm ?: 0.0
         return when {
+            mm >= 5.0 -> 95
             mm >= 2.0 -> 80
             mm >= 0.5 -> 65
             mm > 0.0 -> 50
+            hour.weatherCode in HEAVY_PRECIPITATION_CODES -> 90
             isRainWeatherCode(hour.weatherCode) -> 50
             else -> 0
         }

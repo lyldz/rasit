@@ -45,12 +45,16 @@ object PrefKeys {
 private fun <T : Enum<T>> String?.toEnum(values: Array<T>, default: T): T =
     this?.let { name -> values.firstOrNull { it.name == name } } ?: default
 
+/** Kaldırılan eski sunucu ön ayarı ("OWN") dahil bilinmeyen değerleri güvenle varsayılana düşürür. */
+internal fun serverPresetOrDefault(raw: String?): ServerPreset =
+    raw?.let { name -> ServerPreset.values().firstOrNull { it.name == name } } ?: ServerPreset.OPEN_METEO
+
 fun Preferences.toSettings(): Settings = Settings(
     theme = this[PrefKeys.THEME].toEnum(ThemeMode.values(), ThemeMode.SYSTEM),
     tempUnit = this[PrefKeys.TEMP_UNIT].toEnum(TempUnit.values(), TempUnit.CELSIUS),
     windUnit = this[PrefKeys.WIND_UNIT].toEnum(WindUnit.values(), WindUnit.KMH),
     model = this[PrefKeys.MODEL].toEnum(ForecastModel.values(), ForecastModel.AUTO),
-    serverPreset = this[PrefKeys.SERVER_PRESET].toEnum(ServerPreset.values(), ServerPreset.OPEN_METEO),
+    serverPreset = serverPresetOrDefault(this[PrefKeys.SERVER_PRESET]),
     customServerUrl = this[PrefKeys.CUSTOM_SERVER_URL] ?: "",
     geoEnabled = this[PrefKeys.GEO_ENABLED] ?: true,
     customGeocodingUrl = this[PrefKeys.CUSTOM_GEOCODING_URL] ?: "",

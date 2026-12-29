@@ -1,6 +1,7 @@
 package com.lyldz.rasit
 
 import com.lyldz.rasit.data.geocoding.GeocodingParser
+import com.lyldz.rasit.data.local.serverPresetOrDefault
 import com.lyldz.rasit.data.model.ForecastModel
 import com.lyldz.rasit.data.model.ServerDefaults
 import com.lyldz.rasit.data.model.ServerPreset
@@ -40,7 +41,7 @@ class UnitsAndSettingsTest {
 
     @Test
     fun windPrecipAndOtherFormatters() {
-        assertEquals("10 km/s", Units.formatWind(10.0, WindUnit.KMH))
+        assertEquals("10 km/sa", Units.formatWind(10.0, WindUnit.KMH))
         assertEquals("2,8 m/s", Units.formatWind(10.0, WindUnit.MS))
         assertEquals("—", Units.formatWind(null, WindUnit.KMH))
         assertEquals("0,6 mm", Units.formatPrecip(0.6))
@@ -127,10 +128,6 @@ class UnitsAndSettingsTest {
 
     @Test
     fun settingsUrlsAndValidation() {
-        val own = Settings(serverPreset = ServerPreset.OWN)
-        assertEquals(ServerDefaults.OWN_BASE_URL, own.forecastBaseUrl())
-        assertEquals(ServerDefaults.OWN_BASE_URL, own.airQualityBaseUrl())
-
         val public = Settings(serverPreset = ServerPreset.OPEN_METEO)
         assertEquals("https://api.open-meteo.com", public.forecastBaseUrl())
         assertEquals("https://air-quality-api.open-meteo.com", public.airQualityBaseUrl())
@@ -187,7 +184,7 @@ class UnitsAndSettingsTest {
         val invalid = Settings(serverPreset = ServerPreset.CUSTOM, customServerUrl = "")
         assertEquals("Sunucu adresi girin.", invalid.customServerValidationError())
 
-        assertEquals(ServerDefaults.GEOCODING_URL, own.geocodingEndpoint())
+        assertEquals(ServerDefaults.GEOCODING_URL, public.geocodingEndpoint())
         assertEquals(
             "https://geo.example.com/v1/search",
             Settings(geoEnabled = true, customGeocodingUrl = "https://geo.example.com/").geocodingEndpoint()
@@ -199,6 +196,15 @@ class UnitsAndSettingsTest {
         assertEquals("best_match", ForecastModel.AUTO.apiValue)
         assertEquals("ecmwf_ifs025", ForecastModel.ECMWF.apiValue)
         assertEquals("icon_global", ForecastModel.ICON.apiValue)
+    }
+
+    @Test
+    fun legacyOwnServerPresetFallsBackToOpenMeteo() {
+        assertEquals(ServerPreset.OPEN_METEO, serverPresetOrDefault("OWN"))
+        assertEquals(ServerPreset.OPEN_METEO, serverPresetOrDefault(null))
+        assertEquals(ServerPreset.OPEN_METEO, serverPresetOrDefault("BILINMEYEN"))
+        assertEquals(ServerPreset.CUSTOM, serverPresetOrDefault("CUSTOM"))
+        assertEquals(ServerPreset.OPEN_METEO, serverPresetOrDefault("OPEN_METEO"))
     }
 
     @Test

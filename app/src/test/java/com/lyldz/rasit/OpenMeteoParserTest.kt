@@ -163,14 +163,65 @@ class OpenMeteoParserTest {
         assertNull(forecast.current.pressureHpa)
         assertNull(forecast.current.windGustsKmh)
         assertTrue(forecast.current.isDay)
-        assertEquals(2, forecast.hourly.size)
+        // İkinci saatin sıcaklık ve hava kodu da null olduğu için kısmi kuyruk satırı sayılmaz.
+        assertEquals(1, forecast.hourly.size)
         assertEquals(3.5, forecast.hourly[0].temperatureC!!, 0.001)
-        assertNull(forecast.hourly[1].temperatureC)
-        assertNull(forecast.hourly[1].weatherCode)
-        assertNull(forecast.hourly[1].precipitationProbability)
         assertEquals(1, forecast.daily.size)
         assertNull(forecast.daily[0].weatherCode)
         assertNull(forecast.daily[0].sunrise)
+    }
+
+    @Test
+    fun parseForecast_filtersIconStyleTrailingPartialDaysAndHours() {
+        val json = """
+            {
+              "timezone": "Europe/Istanbul",
+              "utc_offset_seconds": 10800,
+              "current": {
+                "time": "2027-01-04T12:00",
+                "temperature_2m": 10.0,
+                "weather_code": 3
+              },
+              "hourly": {
+                "time": [
+                  "2027-01-04T10:00", "2027-01-04T11:00", "2027-01-04T12:00",
+                  "2027-01-04T13:00", "2027-01-04T14:00"
+                ],
+                "temperature_2m": [9.0, 9.5, null, null, null],
+                "precipitation_probability": [10, 20, 30, 25, null],
+                "precipitation": [0.0, 0.2, null, null, null],
+                "weather_code": [3, 61, null, null, null],
+                "is_day": [1, 1, 1, 1, 1]
+              },
+              "daily": {
+                "time": ["2027-01-03", "2027-01-04", "2027-01-05", "2027-01-06"],
+                "weather_code": [3, 2, null, null],
+                "temperature_2m_max": [12.0, 10.0, null, null],
+                "temperature_2m_min": [5.0, 4.0, null, null],
+                "precipitation_sum": [0.0, 1.0, null, null],
+                "precipitation_probability_max": [10, 40, 30, null],
+                "sunrise": [
+                  "2027-01-03T08:20", "2027-01-04T08:20",
+                  "2027-01-05T08:20", "2027-01-06T08:20"
+                ],
+                "sunset": [
+                  "2027-01-03T17:50", "2027-01-04T17:50",
+                  "2027-01-05T17:51", "2027-01-06T17:51"
+                ]
+              }
+            }
+        """.trimIndent()
+        val forecast = OpenMeteoParser.parseForecast(json, 99L)
+        assertEquals(2, forecast.hourly.size)
+        assertEquals(
+            listOf("2027-01-04T10:00", "2027-01-04T11:00"),
+            forecast.hourly.map { it.time }
+        )
+        assertEquals(2, forecast.daily.size)
+        assertEquals(
+            listOf("2027-01-03", "2027-01-04"),
+            forecast.daily.map { it.date }
+        )
     }
 
     @Test
@@ -275,11 +326,6 @@ class OpenMeteoParserTest {
         assertTrue(airUrl.startsWith("https://air-quality-api.open-meteo.com/v1/air-quality?"))
         assertTrue(airUrl.contains("european_aqi"))
         assertTrue(airUrl.contains("ragweed_pollen"))
-
-        val own = Settings(serverPreset = ServerPreset.OWN)
-        val ownSource = OpenMeteoWeatherDataSource(own)
-        assertTrue(ownSource.buildForecastUrl(41.0082, 28.9784).startsWith("https://vds8.tail2f7d7.ts.net:8445/v1/forecast?"))
-        assertTrue(ownSource.buildAirQualityUrl(41.0082, 28.9784).startsWith("https://vds8.tail2f7d7.ts.net:8445/v1/air-quality?"))
 
         val publicEcmwf = Settings(
             serverPreset = ServerPreset.OPEN_METEO,

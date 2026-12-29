@@ -119,8 +119,8 @@ class CacheTest {
         assertNotNull(decoded)
         assertEquals(cached, decoded)
         assertEquals(2.5, decoded!!.airQuality!!.birchPollen!!, 0.001)
-        assertNull(decoded.airQuality!!.grassPollen)
-        assertTrue(decoded.airQuality!!.pollenValues.any { it.first == "Huş" })
+        assertNull(decoded.airQuality.grassPollen)
+        assertTrue(decoded.airQuality.pollenValues.any { it.first == "Huş" })
     }
 
     @Test

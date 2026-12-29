@@ -45,7 +45,8 @@ class WeatherAlertEvaluatorTest {
     private fun forecast(
         hours: List<HourlyPoint>,
         currentCode: Int = 3,
-        currentGust: Double = 10.0
+        currentGust: Double = 10.0,
+        currentPrecip: Double = 0.0
     ): Forecast = Forecast(
         timezone = "Europe/Istanbul",
         utcOffsetSeconds = 10800,
@@ -57,7 +58,7 @@ class WeatherAlertEvaluatorTest {
             temperatureC = 8.0,
             apparentTemperatureC = 7.0,
             humidityPercent = 70,
-            precipitationMm = 0.0,
+            precipitationMm = currentPrecip,
             weatherCode = currentCode,
             cloudCoverPercent = 60,
             pressureHpa = 1015.0,
@@ -188,7 +189,9 @@ class WeatherAlertEvaluatorTest {
         }
         val codeAlerts = WeatherAlertEvaluator.evaluate(forecast(codeHours), Settings(rainThresholdPercent = 50), AlertState(), now, "İstanbul")
         assertEquals(1, codeAlerts.count { it.kind == AlertKind.RAIN })
-        assertTrue(codeAlerts.first { it.kind == AlertKind.RAIN }.body.contains("%50"))
+        val codeBody = codeAlerts.first { it.kind == AlertKind.RAIN }.body
+        assertTrue(codeBody.contains("%50"))
+        assertFalse(codeBody.contains("0,0 mm"))
 
         val dryHours = (0 until 12).map { i ->
             if (i == 2) hour(i, prob = null, mm = 0.0, code = 3) else hour(i)
@@ -206,6 +209,69 @@ class WeatherAlertEvaluatorTest {
             "İstanbul"
         )
         assertTrue(highThreshold.none { it.kind == AlertKind.RAIN })
+    }
+
+    @Test
+    fun rainAlert_usesSameHourForProbabilityAndMmAndTransparentFallbackAtHighThreshold() {
+        val mixedHours = (0 until 12).map { i ->
+            when (i) {
+                2 -> hour(i, prob = 70, mm = 0.1, code = 61)
+                4 -> hour(i, prob = 20, mm = 12.0, code = 63)
+                else -> hour(i)
+            }
+        }
+        val mixedAlerts = WeatherAlertEvaluator.evaluate(
+            forecast(mixedHours),
+            Settings(rainThresholdPercent = 50),
+            AlertState(),
+            now,
+            "İstanbul"
+        )
+        val rainAlert = mixedAlerts.first { it.kind == AlertKind.RAIN }
+        assertTrue(rainAlert.body.contains("%70"))
+        assertTrue(rainAlert.body.contains("0,1 mm"))
+        assertFalse(rainAlert.body.contains("12,0 mm"))
+
+        val heavyFallback = (0 until 12).map { i ->
+            if (i == 1) hour(i, prob = null, mm = 12.0, code = 63) else hour(i)
+        }
+        val heavyRain = WeatherAlertEvaluator.evaluate(
+            forecast(heavyFallback),
+            Settings(rainThresholdPercent = 90),
+            AlertState(),
+            now,
+            "İstanbul"
+        ).first { it.kind == AlertKind.RAIN }
+        assertTrue(heavyRain.body.contains("%95"))
+        assertTrue(heavyRain.body.contains("12,0 mm"))
+        assertFalse(heavyRain.body.contains("0,0 mm"))
+
+        val strongCodeFallback = (0 until 12).map { i ->
+            if (i == 1) hour(i, prob = null, mm = 0.0, code = 65) else hour(i)
+        }
+        val strongCodeAlerts = WeatherAlertEvaluator.evaluate(
+            forecast(strongCodeFallback),
+            Settings(rainThresholdPercent = 90),
+            AlertState(),
+            now,
+            "İstanbul"
+        )
+        val strongCodeRain = strongCodeAlerts.first { it.kind == AlertKind.RAIN }
+        assertTrue(strongCodeRain.body.contains("%90"))
+        assertFalse(strongCodeRain.body.contains("0,0 mm"))
+
+        val lightCodeFallback = (0 until 12).map { i ->
+            if (i == 1) hour(i, prob = null, mm = 0.0, code = 61) else hour(i)
+        }
+        assertTrue(
+            WeatherAlertEvaluator.evaluate(
+                forecast(lightCodeFallback),
+                Settings(rainThresholdPercent = 90),
+                AlertState(),
+                now,
+                "İstanbul"
+            ).none { it.kind == AlertKind.RAIN }
+        )
     }
 
     @Test
@@ -283,5 +349,84 @@ class WeatherAlertEvaluatorTest {
         assertTrue(advanced.lastSevereSignature!!.startsWith("severe:"))
         assertTrue(WeatherAlertEvaluator.evaluate(f, settings, advanced, now + 2000L, "İstanbul").isEmpty())
         assertFalse(advanced.lastRainSignature != null)
+    }
+
+    @Test
+    fun severeWeather_usesEventSpecificMessagesAndCurrentHeavyPrecip() {
+        fun bodyFor(hours: List<HourlyPoint>): String =
+            WeatherAlertEvaluator.evaluate(forecast(hours), Settings(), AlertState(), now, "İstanbul")
+                .first { it.kind == AlertKind.SEVERE }
+                .body
+
+        val heavyRain = bodyFor((0 until 12).map { i -> if (i == 1) hour(i, code = 65, mm = 0.0) else hour(i) })
+        assertTrue(heavyRain.contains("kuvvetli yağış"))
+        assertFalse(heavyRain.contains("fırtına"))
+
+        val freezingRain = bodyFor((0 until 12).map { i -> if (i == 1) hour(i, code = 67, mm = 0.0) else hour(i) })
+        assertTrue(freezingRain.contains("donan yağmur"))
+        assertFalse(freezingRain.contains("fırtına"))
+
+        val snow = bodyFor((0 until 12).map { i -> if (i == 1) hour(i, code = 75, mm = 0.0) else hour(i) })
+        assertTrue(snow.contains("yoğun kar"))
+        assertFalse(snow.contains("fırtına"))
+
+        val snowShower = bodyFor((0 until 12).map { i -> if (i == 1) hour(i, code = 86, mm = 0.0) else hour(i) })
+        assertTrue(snowShower.contains("yoğun kar"))
+        assertFalse(snowShower.contains("fırtına"))
+
+        val heavyRainShower = bodyFor((0 until 12).map { i -> if (i == 1) hour(i, code = 82, mm = 0.0) else hour(i) })
+        assertTrue(heavyRainShower.contains("kuvvetli yağış"))
+        assertFalse(heavyRainShower.contains("fırtına"))
+
+        val currentHeavy = WeatherAlertEvaluator.evaluate(
+            forecast((0 until 12).map { hour(it) }, currentCode = 3, currentPrecip = 12.0),
+            Settings(),
+            AlertState(),
+            now,
+            "İstanbul"
+        ).first { it.kind == AlertKind.SEVERE }
+        assertTrue(currentHeavy.body.contains("kuvvetli yağış"))
+        assertTrue(currentHeavy.body.contains("12,0 mm"))
+        assertFalse(currentHeavy.body.contains("fırtına"))
+    }
+
+    @Test
+    fun severeWeather_picksWorstHourByImportanceNotJustFirst() {
+        val hours = (0 until 12).map { i ->
+            when (i) {
+                1 -> hour(i, gust = 60.0, code = 3)
+                5 -> hour(i, code = 95, gust = 10.0)
+                else -> hour(i)
+            }
+        }
+        val alerts = WeatherAlertEvaluator.evaluate(
+            forecast(hours),
+            Settings(),
+            AlertState(),
+            now,
+            "İstanbul"
+        )
+        val severe = alerts.first { it.kind == AlertKind.SEVERE }
+        assertTrue(severe.body.contains("fırtına"))
+        assertFalse(severe.body.contains("rüzgâr hamlesi"))
+        assertEquals("severe:2026-12-29T13", severe.signature)
+
+        val heavyVsWind = (0 until 12).map { i ->
+            when (i) {
+                1 -> hour(i, gust = 80.0, code = 3)
+                4 -> hour(i, mm = 12.0, code = 63)
+                else -> hour(i)
+            }
+        }
+        val heavyAlerts = WeatherAlertEvaluator.evaluate(
+            forecast(heavyVsWind),
+            Settings(),
+            AlertState(),
+            now,
+            "İstanbul"
+        )
+        val heavy = heavyAlerts.first { it.kind == AlertKind.SEVERE }
+        assertTrue(heavy.body.contains("kuvvetli yağış"))
+        assertEquals("severe:2026-12-29T12", heavy.signature)
     }
 }
