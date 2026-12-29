@@ -1,0 +1,91 @@
+package com.lyldz.rasit.data.weather
+
+import com.lyldz.rasit.data.model.AirQuality
+import com.lyldz.rasit.data.model.Forecast
+import com.lyldz.rasit.data.model.Settings
+import com.lyldz.rasit.data.model.WeatherDataSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+/**
+ * Open-Meteo uyumlu sunucuya (varsayılan: Tailnet üzerindeki kendi sunucu,
+ * istenirse api.open-meteo.com veya özel sunucu) bağlanan veri kaynağı.
+ */
+class OpenMeteoWeatherDataSource(
+    private val forecastBaseUrl: String,
+    private val airQualityBaseUrl: String,
+    private val model: String,
+    private val http: HttpJsonClient = HttpJsonClient(),
+    private val now: () -> Long = System::currentTimeMillis
+) : WeatherDataSource {
+
+    constructor(settings: Settings, http: HttpJsonClient = HttpJsonClient()) : this(
+        forecastBaseUrl = settings.forecastBaseUrl(),
+        airQualityBaseUrl = settings.airQualityBaseUrl(),
+        model = settings.model.apiValue,
+        http = http
+    )
+
+    override suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast =
+        withContext(Dispatchers.IO) {
+            val body = http.get(buildForecastUrl(latitude, longitude))
+            OpenMeteoParser.parseForecast(body, now())
+        }
+
+    override suspend fun fetchAirQuality(latitude: Double, longitude: Double): AirQuality =
+        withContext(Dispatchers.IO) {
+            val body = http.get(buildAirQualityUrl(latitude, longitude))
+            OpenMeteoParser.parseAirQuality(body)
+        }
+
+    fun buildForecastUrl(latitude: Double, longitude: Double): String {
+        val lat = String.format(Locale.ROOT, "%.4f", latitude)
+        val lon = String.format(Locale.ROOT, "%.4f", longitude)
+        return buildString {
+            append(forecastBaseUrl.trimEnd('/'))
+            append("/v1/forecast?latitude=").append(lat)
+            append("&longitude=").append(lon)
+            append("&current=").append(CURRENT_FIELDS)
+            append("&hourly=").append(HOURLY_FIELDS)
+            append("&daily=").append(DAILY_FIELDS)
+            append("&timezone=auto")
+            append("&forecast_days=10")
+            append("&wind_speed_unit=kmh")
+            append("&models=").append(model)
+        }
+    }
+
+    fun buildAirQualityUrl(latitude: Double, longitude: Double): String {
+        val lat = String.format(Locale.ROOT, "%.4f", latitude)
+        val lon = String.format(Locale.ROOT, "%.4f", longitude)
+        return buildString {
+            append(airQualityBaseUrl.trimEnd('/'))
+            append("/v1/air-quality?latitude=").append(lat)
+            append("&longitude=").append(lon)
+            append("&current=").append(AIR_QUALITY_FIELDS)
+            append("&timezone=auto")
+            append("&forecast_days=1")
+        }
+    }
+
+    companion object {
+        const val CURRENT_FIELDS =
+            "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation," +
+                "weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_gusts_10m," +
+                "wind_direction_10m,is_day,dew_point_2m"
+
+        const val HOURLY_FIELDS =
+            "temperature_2m,precipitation_probability,precipitation,weather_code," +
+                "uv_index,relative_humidity_2m,wind_speed_10m,wind_gusts_10m,is_day"
+
+        const val DAILY_FIELDS =
+            "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum," +
+                "precipitation_probability_max,sunrise,sunset,uv_index_max," +
+                "wind_speed_10m_max,wind_gusts_10m_max"
+
+        const val AIR_QUALITY_FIELDS =
+            "european_aqi,pm2_5,pm10,ozone,nitrogen_dioxide,alder_pollen,birch_pollen," +
+                "grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen"
+    }
+}

@@ -1,0 +1,161 @@
+package com.lyldz.rasit
+
+import com.lyldz.rasit.data.cache.CacheFreshness
+import com.lyldz.rasit.data.cache.WeatherCacheCodec
+import com.lyldz.rasit.data.local.CityCodec
+import com.lyldz.rasit.data.model.AirQuality
+import com.lyldz.rasit.data.model.CachedWeather
+import com.lyldz.rasit.data.model.CurrentWeather
+import com.lyldz.rasit.data.model.DailyPoint
+import com.lyldz.rasit.data.model.Forecast
+import com.lyldz.rasit.data.model.HourlyPoint
+import com.lyldz.rasit.data.model.SavedCity
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CacheTest {
+
+    private fun sampleForecast(fetchedAt: Long): Forecast = Forecast(
+        timezone = "Europe/Istanbul",
+        utcOffsetSeconds = 10800,
+        fetchedAt = fetchedAt,
+        latitude = 41.0082,
+        longitude = 28.9784,
+        current = CurrentWeather(
+            time = "2026-12-29T08:30",
+            temperatureC = 7.0,
+            apparentTemperatureC = 4.5,
+            humidityPercent = 86,
+            precipitationMm = 0.2,
+            weatherCode = 61,
+            cloudCoverPercent = 98,
+            pressureHpa = 1017.3,
+            windSpeedKmh = 8.2,
+            windGustsKmh = 16.2,
+            windDirectionDeg = 247,
+            isDay = true,
+            dewPointC = 4.8
+        ),
+        hourly = listOf(
+            HourlyPoint(
+                time = "2026-12-29T08:00",
+                temperatureC = 6.5,
+                precipitationProbability = 45,
+                precipitationMm = 0.1,
+                weatherCode = 61,
+                uvIndex = 0.4,
+                humidityPercent = 86,
+                windSpeedKmh = 8.2,
+                windGustsKmh = 16.2,
+                isDay = true
+            )
+        ),
+        daily = listOf(
+            DailyPoint(
+                date = "2026-12-29",
+                weatherCode = 61,
+                tempMaxC = 10.0,
+                tempMinC = 5.1,
+                precipitationSumMm = 0.6,
+                precipitationProbabilityMax = 95,
+                sunrise = "2026-12-29T08:28",
+                sunset = "2026-12-29T17:43",
+                uvIndexMax = 2.2,
+                windMaxKmh = 13.8,
+                windGustsMaxKmh = 26.3
+            )
+        )
+    )
+
+    private fun sampleAir(): AirQuality = AirQuality(
+        time = "2026-12-29T08:00",
+        europeanAqi = 46,
+        pm25 = 20.6,
+        pm10 = 28.5,
+        ozone = 23.0,
+        nitrogenDioxide = 34.7,
+        alderPollen = 0.0,
+        birchPollen = 2.5,
+        grassPollen = null,
+        mugwortPollen = 0.0,
+        olivePollen = 0.0,
+        ragweedPollen = 0.0
+    )
+
+    @Test
+    fun cacheFreshness_boundariesAndAge() {
+        val now = 1_000_000_000L
+        val maxAge = CacheFreshness.OPEN_REFRESH_MS
+        assertTrue(CacheFreshness.isFresh(now - 1000L, now))
+        assertTrue(CacheFreshness.isFresh(now - maxAge, now))
+        assertFalse(CacheFreshness.isFresh(now - maxAge - 1L, now))
+        assertFalse(CacheFreshness.isFresh(null, now))
+        assertTrue(CacheFreshness.needsRefresh(null, now))
+        assertTrue(CacheFreshness.needsRefresh(now - maxAge - 1L, now))
+        assertFalse(CacheFreshness.needsRefresh(now - 5 * 60 * 1000L, now))
+
+        assertEquals(5000L, CacheFreshness.ageMs(now - 5000L, now))
+        assertEquals(0L, CacheFreshness.ageMs(now + 5000L, now))
+
+        assertFalse(CacheFreshness.isStale(now - CacheFreshness.STALE_MS, now))
+        assertTrue(CacheFreshness.isStale(now - CacheFreshness.STALE_MS - 1L, now))
+        assertTrue(CacheFreshness.isStale(null, now))
+    }
+
+    @Test
+    fun cacheCodec_roundTripsForecastAndAirQuality() {
+        val cached = CachedWeather(
+            forecast = sampleForecast(555L),
+            airQuality = sampleAir(),
+            fetchedAt = 555L,
+            airQualityFailed = false
+        )
+        val encoded = WeatherCacheCodec.encode(cached)
+        val decoded = WeatherCacheCodec.decode(encoded)
+        assertNotNull(decoded)
+        assertEquals(cached, decoded)
+        assertEquals(2.5, decoded!!.airQuality!!.birchPollen!!, 0.001)
+        assertNull(decoded.airQuality!!.grassPollen)
+        assertTrue(decoded.airQuality!!.pollenValues.any { it.first == "Huş" })
+    }
+
+    @Test
+    fun cacheCodec_handlesMissingAirQualityAndCorruption() {
+        val cached = CachedWeather(
+            forecast = sampleForecast(777L),
+            airQuality = null,
+            fetchedAt = 777L,
+            airQualityFailed = true
+        )
+        val decoded = WeatherCacheCodec.decode(WeatherCacheCodec.encode(cached))
+        assertNotNull(decoded)
+        assertNull(decoded!!.airQuality)
+        assertTrue(decoded.airQualityFailed)
+        assertEquals(777L, decoded.fetchedAt)
+        assertEquals(cached.forecast.current.temperatureC, decoded.forecast.current.temperatureC, 0.001)
+        assertEquals(1, decoded.forecast.hourly.size)
+        assertEquals(1, decoded.forecast.daily.size)
+
+        assertNull(WeatherCacheCodec.decode(null))
+        assertNull(WeatherCacheCodec.decode(""))
+        assertNull(WeatherCacheCodec.decode("bozuk json"))
+        assertNull(WeatherCacheCodec.decode("""{"fetchedAt":1}"""))
+    }
+
+    @Test
+    fun cityCodec_roundTripsSavedCities() {
+        val cities = listOf(
+            SavedCity("gps", "Mevcut Konum", "İstanbul, Türkiye", "Türkiye", 41.0, 29.0, isGps = true),
+            SavedCity("tr:6", "Ankara", "Türkiye", "Türkiye", 39.93, 32.85),
+            SavedCity("geo:323786", "Londra", "England, Birleşik Krallık", "Birleşik Krallık", 51.5, -0.12)
+        )
+        val decoded = CityCodec.decode(CityCodec.encode(cities))
+        assertEquals(cities, decoded)
+        assertTrue(CityCodec.decode(null).isEmpty())
+        assertTrue(CityCodec.decode("bozuk").isEmpty())
+    }
+}
