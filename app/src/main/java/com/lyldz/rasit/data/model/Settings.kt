@@ -44,7 +44,7 @@ data class Settings(
     val tempUnit: TempUnit = TempUnit.CELSIUS,
     val windUnit: WindUnit = WindUnit.KMH,
     val model: ForecastModel = ForecastModel.AUTO,
-    val serverPreset: ServerPreset = ServerPreset.OWN,
+    val serverPreset: ServerPreset = ServerPreset.OPEN_METEO,
     val customServerUrl: String = "",
     val geoEnabled: Boolean = true,
     val customGeocodingUrl: String = "",

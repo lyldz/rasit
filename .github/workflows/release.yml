@@ -1,0 +1,201 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: İmzalı release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Depoyu al
+        uses: actions/checkout@v4
+
+      - name: JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Android 17 (37.1) platformunu kur
+        run: |
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(ls -1 "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -1)"
+          fi
+          echo "sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses > /dev/null || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platforms;android-37.1" "build-tools;36.1.0" "platform-tools"
+
+      - name: Gradle önbelleği
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Release anahtarını hazırla
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in KEYSTORE_B64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Eksik GitHub secret: $name"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          umask 077
+          KEYSTORE_FILE="$RUNNER_TEMP/rasit-release.jks"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          if [ ! -s "$KEYSTORE_FILE" ]; then
+            echo "::error::Release keystore çözülemedi."
+            exit 1
+          fi
+          echo "Release keystore hazır: $KEYSTORE_FILE"
+
+      - name: İmzalı release APK derle
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/rasit-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon
+
+      - name: APK imzasını ve sürümünü doğrula
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::Release APK üretilmedi: $APK"
+            exit 1
+          fi
+
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.1.0"
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          AAPT2="$BUILD_TOOLS/aapt2"
+          if [ ! -x "$APKSIGNER" ]; then
+            APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner 2>/dev/null | sort -V | tail -1)"
+          fi
+          if [ ! -x "$AAPT2" ]; then
+            AAPT2="$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 2>/dev/null | sort -V | tail -1)"
+          fi
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::apksigner bulunamadı."
+            exit 1
+          fi
+          if [ -z "$AAPT2" ] || [ ! -x "$AAPT2" ]; then
+            echo "::error::aapt2 bulunamadı."
+            exit 1
+          fi
+
+          echo "== apksigner verify --print-certs =="
+          CERT_OUT="$("$APKSIGNER" verify --print-certs "$APK")"
+          printf '%s\n' "$CERT_OUT"
+          DN="$(printf '%s\n' "$CERT_OUT" | sed -n 's/^Signer #1 certificate DN: //p' | head -1)"
+          SHA256_RAW="$(printf '%s\n' "$CERT_OUT" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1)"
+          SHA256="$(printf '%s' "$SHA256_RAW" | tr -d ':' | tr '[:lower:]' '[:upper:]' | sed 's/../&:/g;s/:$//')"
+          if [ -z "$DN" ] || [ -z "$SHA256" ]; then
+            echo "::error::İmza sertifikası bilgisi okunamadı."
+            exit 1
+          fi
+          EXPECTED_DN="CN=Rasıt"
+          EXPECTED_SHA256="ED:3B:11:9D:78:0C:66:E4:0D:11:E5:50:88:2A:ED:83:68:E4:3F:72:3C:AB:7B:BD:67:B6:DB:01:10:66:AA:FD"
+          if [ "$DN" != "$EXPECTED_DN" ]; then
+            echo "::error::Beklenmeyen sertifika DN: $DN"
+            exit 1
+          fi
+          if [ "$SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::Beklenmeyen sertifika SHA-256: $SHA256"
+            exit 1
+          fi
+          if "$APKSIGNER" verify --verbose "$APK" | grep -qE 'Verified using v[1234] scheme.*true'; then
+            echo "APK imzası doğrulandı: DN=$DN SHA-256=$SHA256"
+          else
+            echo "::error::APK imza şeması doğrulanamadı."
+            exit 1
+          fi
+
+          echo "== aapt2 dump badging =="
+          BADGING="$("$AAPT2" dump badging "$APK")"
+          printf '%s\n' "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:)" || true
+          PKG_NAME="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)"
+          VERSION_NAME="$(printf '%s\n' "$BADGING" | sed -n "s/.* versionName='\([^']*\)'.*/\1/p" | head -1)"
+          VERSION_CODE="$(printf '%s\n' "$BADGING" | sed -n "s/.* versionCode='\([^']*\)'.*/\1/p" | head -1)"
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if ! [[ "$TAG_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Etiket adı vX.Y.Z biçiminde değil: $GITHUB_REF_NAME"
+            exit 1
+          fi
+          EXPECTED_CODE="$(awk -F. '{printf "%d", $1 * 10000 + $2 * 100 + $3}' <<< "$TAG_VERSION")"
+          if [ "$PKG_NAME" != "com.lyldz.rasit" ]; then
+            echo "::error::Paket adı beklenenle uyuşmuyor: $PKG_NAME"
+            exit 1
+          fi
+          if [ "$VERSION_NAME" != "$TAG_VERSION" ]; then
+            echo "::error::Etiket ($GITHUB_REF_NAME) ile versionName ($VERSION_NAME) uyuşmuyor."
+            exit 1
+          fi
+          if [ "$VERSION_CODE" != "$EXPECTED_CODE" ]; then
+            echo "::error::versionCode ($VERSION_CODE) beklenen $EXPECTED_CODE ile uyuşmuyor."
+            exit 1
+          fi
+          if printf '%s\n' "$BADGING" | grep -q "application-debuggable"; then
+            echo "::error::Release APK debuggable olmamalı."
+            exit 1
+          fi
+          echo "APK doğrulandı: package=$PKG_NAME versionName=$VERSION_NAME versionCode=$VERSION_CODE debuggable=no"
+
+      - name: SHA-256 dosyası üret
+        run: |
+          set -euo pipefail
+          cd app/build/outputs/apk/release
+          sha256sum app-release.apk > app-release.apk.sha256
+          sha256sum -c app-release.apk.sha256
+          cat app-release.apk.sha256
+
+      - name: GitHub Release yayınla
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Rasıt ${{ github.ref_name }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          body: |
+            ## Rasıt ${{ github.ref_name }}
+
+            - **Varsayılan veri sunucusu artık Open-Meteo** (`api.open-meteo.com`); ek kurulum gerektirmez.
+            - Tailscale/Tailnet üzerindeki kendi sunucunuz artık isteğe bağlı **Kendi Sunucu** seçeneği olarak Ayarlar'da duruyor.
+            - **İlk normal imzalı sürüm:** Bu sürümden itibaren APK'lar release anahtarıyla imzalanır ve SHA-256 özeti yayınlanır.
+            - **Sürüm geçişi:** `v0.1.0` / `v0.1.1` debug imzalı sürümlerden geçerken uygulamayı **bir kez kaldırıp** bu sürümü yeniden kurun.
+            - **Dosyalar:** `app-release.apk` ve `app-release.apk.sha256`.
+          files: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/apk/release/app-release.apk.sha256
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Release anahtarını sil
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/rasit-release.jks"
+          echo "Geçici release keystore silindi."

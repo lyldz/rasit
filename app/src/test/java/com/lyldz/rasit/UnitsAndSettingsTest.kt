@@ -116,8 +116,18 @@ class UnitsAndSettingsTest {
     }
 
     @Test
+    fun defaultSettingsUseOpenMeteo() {
+        val defaults = Settings()
+        assertEquals(ServerPreset.OPEN_METEO, defaults.serverPreset)
+        assertEquals(ServerDefaults.OPEN_METEO_FORECAST_URL, defaults.forecastBaseUrl())
+        assertEquals(ServerDefaults.OPEN_METEO_AIR_URL, defaults.airQualityBaseUrl())
+        assertEquals("https://api.open-meteo.com", defaults.forecastBaseUrl())
+        assertEquals("https://air-quality-api.open-meteo.com", defaults.airQualityBaseUrl())
+    }
+
+    @Test
     fun settingsUrlsAndValidation() {
-        val own = Settings()
+        val own = Settings(serverPreset = ServerPreset.OWN)
         assertEquals(ServerDefaults.OWN_BASE_URL, own.forecastBaseUrl())
         assertEquals(ServerDefaults.OWN_BASE_URL, own.airQualityBaseUrl())
 
