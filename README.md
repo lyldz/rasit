@@ -10,6 +10,8 @@ Sade, reklamsız, Türkçe hava durumu uygulaması (`com.lyldz.rasit`).
 - **Yağış Radarı:** MapLibre + RainViewer (son 2 saat, Zoom 7, Universal Blue; değiştirilebilir `RadarTileSource`)
 - **Şehir Arama:** Uygulama içi gömülü Türkiye 81 il + önemli ilçeler (`assets/tr_cities.json`) + yabancı şehirler için harici Open-Meteo Geocoding
 - **Widget & Bildirim:** Glance widget (küçük + orta), saatte 1 WorkManager yenileme, yağmur/şiddetli hava bildirimi
+- **Canlı Bildirim:** İsteğe bağlı, Android 16+ Canlı Güncellemeler (`Notification.ProgressStyle`, `requestPromotedOngoing`, `shortCriticalText`) ve HyperOS 3 HyperIsland uyumlu sürekli hava durumu bildirimi
+- **Uygulama İçi Güncelleyici:** GitHub Releases (`lyldz/rasit`) üzerinden sürüm denetimi, SHA-256 (varsa) + imza doğrulamalı indirme, ilerleme/iptal ve FileProvider kurulum akışı
 
 > Proje notları ve mimari kararlar: `/root/proje-hafiza/rasit.md`
 
@@ -34,6 +36,8 @@ Ortamda JDK 17+ (JDK 21) ve Android SDK (`ANDROID_HOME`) gerekir. Proje Gradle 9
 - `data/local` + `data/cache`: DataStore tabanlı ayarlar, kayıtlı şehirler, sıralama ve JSON önbellek (çevrimdışı öncelikli).
 - `data/repository`: önce önbelleği gösterip ağdan tazeleyen `WeatherRepository`.
 - `alerts` + `work`: eşik değerlendirme (yağmur/şiddetli hava, spam koruması), bildirim kanalı, saatte 1 yenileme.
+- `alerts/LiveWeather*`: canlı hava durumu içeriği ve Android 16+ / HyperOS 3 bildirimi (API < 36 sessiz sürekli yedek).
+- `data/Updater.kt`: yalnızca HTTPS + GitHub allowlist + yönlendirme doğrulamasıyla güncelleme denetimi/indirme/kurulum.
 - `widget`: iki boy Glance widget'ı (küçük ve orta).
 - `ui`: Compose ekranları (Ana Ekran, Yağış Radarı, Şehirler, Ayarlar), Arduaz & Taş teması, Canvas hava ikonları ve yağış grafiği.
 

@@ -102,9 +102,15 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
                         current.serverPreset != lastSettings.serverPreset ||
                         current.customServerUrl != lastSettings.customServerUrl
                     )
+                val liveRelevant = settingsInitialized && (
+                    current.liveNotificationEnabled != lastSettings.liveNotificationEnabled ||
+                        current.tempUnit != lastSettings.tempUnit ||
+                        current.rainThresholdPercent != lastSettings.rainThresholdPercent
+                    )
                 settingsInitialized = true
                 lastSettings = current
                 if (relevantChange) refreshHome(force = true)
+                if (liveRelevant) syncLiveNotification()
             }
         }
         viewModelScope.launch {
@@ -117,6 +123,7 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
                             selectedCity = null
                             refreshJob?.cancel()
                             _home.value = HomeState()
+                            container.notificationHelper.cancelLiveWeather()
                         }
                         current == null || current.id != city.id ||
                             current.latitude != city.latitude || current.longitude != city.longitude -> {
@@ -146,6 +153,11 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
             if (selectedCity?.id != city.id) return@launch
             if (cached != null) {
                 _home.update { it.copy(cached = cached, isLoading = false) }
+                container.notificationHelper.showLiveWeather(
+                    forecast = cached.forecast,
+                    cityName = city.name,
+                    settings = settingsRepository.settings.first()
+                )
             }
             refreshCity(city)
         }
@@ -167,7 +179,30 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (outcome.error == null && outcome.cached != null) {
             container.widgetUpdater.updateAll()
+            container.notificationHelper.showLiveWeather(
+                forecast = outcome.cached.forecast,
+                cityName = city.name,
+                settings = settingsNow
+            )
         }
+    }
+
+    /** Canlı hava durumu bildirimini mevcut ayar ve önbellekteki seçili şehre göre günceller. */
+    fun syncLiveNotification() {
+        val city = selectedCity
+        val cached = _home.value.cached
+        val currentSettings = settings.value
+        if (city == null || cached == null) {
+            if (!currentSettings.liveNotificationEnabled) {
+                container.notificationHelper.cancelLiveWeather()
+            }
+            return
+        }
+        container.notificationHelper.showLiveWeather(
+            forecast = cached.forecast,
+            cityName = city.name,
+            settings = currentSettings
+        )
     }
 
     fun refreshHome(force: Boolean = true) {

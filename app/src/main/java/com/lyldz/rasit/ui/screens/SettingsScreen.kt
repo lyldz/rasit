@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -55,10 +56,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.lyldz.rasit.BuildConfig
+import com.lyldz.rasit.alerts.LiveWeatherNotification
 import com.lyldz.rasit.data.model.ForecastModel
 import com.lyldz.rasit.data.model.ServerDefaults
 import com.lyldz.rasit.data.model.ServerPreset
@@ -72,6 +75,7 @@ import com.lyldz.rasit.ui.components.LineIconKind
 import com.lyldz.rasit.ui.components.PrimaryButton
 import com.lyldz.rasit.ui.components.SecondaryButton
 import com.lyldz.rasit.ui.components.SectionTitle
+import com.lyldz.rasit.ui.components.UpdateSection
 import com.lyldz.rasit.ui.theme.LocalRasitPalette
 import com.lyldz.rasit.ui.theme.tnum
 import kotlin.math.roundToInt
@@ -79,19 +83,41 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     settings: Settings,
-    onUpdate: ((Settings) -> Settings) -> Unit
+    onUpdate: ((Settings) -> Settings) -> Unit,
+    onLiveRefresh: () -> Unit = {}
 ) {
     val palette = LocalRasitPalette.current
     val context = LocalContext.current
 
     var notificationsGranted by remember { mutableStateOf(hasPostNotificationsPermission(context)) }
+    var systemNotificationsEnabled by remember {
+        mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled())
+    }
+    var livePromotable by remember { mutableStateOf(LiveWeatherNotification.canPostPromoted(context)) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        notificationsGranted = hasPostNotificationsPermission(context)
+        val oldGranted = notificationsGranted
+        val oldSystemEnabled = systemNotificationsEnabled
+        val oldPromotable = livePromotable
+        val newGranted = hasPostNotificationsPermission(context)
+        val newSystemEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        val newPromotable = LiveWeatherNotification.canPostPromoted(context)
+        notificationsGranted = newGranted
+        systemNotificationsEnabled = newSystemEnabled
+        livePromotable = newPromotable
+        val wasReady = oldGranted && oldSystemEnabled
+        val isReady = newGranted && newSystemEnabled
+        if (settings.liveNotificationEnabled &&
+            isReady && (!wasReady || (newPromotable && !oldPromotable))
+        ) {
+            onLiveRefresh()
+        }
     }
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         notificationsGranted = granted || hasPostNotificationsPermission(context)
+        systemNotificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        if (notificationsGranted && systemNotificationsEnabled) onLiveRefresh()
     }
 
     var serverUrlInput by remember { mutableStateOf(settings.customServerUrl) }
@@ -367,40 +393,31 @@ fun SettingsScreen(
                             onUpdate { it.copy(notificationsEnabled = enabled) }
                         }
                     )
-                    if (settings.notificationsEnabled) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            Spacer(Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Bildirim izni",
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = palette.text
-                                    )
-                                    Text(
-                                        text = if (notificationsGranted) {
-                                            "Bildirim izni verildi"
-                                        } else {
-                                            "Android 13 ve üzeri için gerekli"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (notificationsGranted) palette.accent else palette.muted
-                                    )
-                                }
+                    if (settings.notificationsEnabled || settings.liveNotificationEnabled) {
+                        Spacer(Modifier.height(6.dp))
+                        NotificationPermissionRow(
+                            title = "Bildirim izni",
+                            status = when {
+                                !notificationsGranted -> "Android 13 ve üzeri için izin gerekli"
+                                !systemNotificationsEnabled -> "Sistemde bildirimler kapalı"
+                                else -> "Bildirim izni verildi"
+                            },
+                            ok = notificationsGranted && systemNotificationsEnabled,
+                            actionText = when {
+                                !notificationsGranted -> "İzin ver"
+                                !systemNotificationsEnabled -> "Ayarları aç"
+                                else -> null
+                            },
+                            onAction = {
                                 if (!notificationsGranted) {
-                                    Spacer(Modifier.width(12.dp))
-                                    SecondaryButton(
-                                        text = "İzin ver",
-                                        onClick = {
-                                            permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                        }
-                                    )
+                                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    openAppNotificationSettings(context)
                                 }
                             }
-                        }
+                        )
+                    }
+                    if (settings.notificationsEnabled) {
                         Spacer(Modifier.height(12.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -456,7 +473,64 @@ fun SettingsScreen(
                             color = palette.muted
                         )
                     }
+                    Spacer(Modifier.height(12.dp))
+                    Hairline()
+                    Spacer(Modifier.height(8.dp))
+                    SwitchRow(
+                        title = "Canlı hava durumu bildirimi",
+                        subtitle = "Üst çubukta sürekli sıcaklık ve durum (Android 16+ Canlı Güncellemeler)",
+                        checked = settings.liveNotificationEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdate { it.copy(liveNotificationEnabled = enabled) }
+                        }
+                    )
+                    if (settings.liveNotificationEnabled) {
+                        Spacer(Modifier.height(4.dp))
+                        val liveReady = Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA &&
+                            livePromotable && notificationsGranted && systemNotificationsEnabled
+                        val liveStatus = when {
+                            Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA ->
+                                "Android 16+ Canlı Güncellemeler bu cihazda yok; sessiz sürekli bildirim gösterilir."
+                            !notificationsGranted || !systemNotificationsEnabled ->
+                                "Bildirim izni kapalı; canlı bildirim görünmez."
+                            livePromotable -> "Android canlı güncelleme izni: Açık"
+                            else -> "Android canlı güncelleme izni: Kapalı — Ayarlar > Bildirimler'den canlı güncellemeleri açın."
+                        }
+                        Text(
+                            text = liveStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (liveReady) palette.accent else palette.muted
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "HyperOS 3: HyperIsland açıksa kamera adacığında, kapalıysa sol üstte beyaz hap olarak görünür. Gizli miui.focus.* meta verisi kullanılmaz; doğrudan Android 16/17 Canlı Güncellemeler API'si kullanılır.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.muted
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        SecondaryButton(
+                            text = "Bildirim ayarlarını aç",
+                            onClick = { openAppNotificationSettings(context) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        SecondaryButton(
+                            text = "Canlı bildirimi güncelle",
+                            onClick = onLiveRefresh,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Canlı bildirim saatte bir arka plan yenilemesinde ve uygulama açıldığında güncellenir.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.muted
+                        )
+                    }
                 }
+            }
+
+            item(key = "updates") {
+                UpdateSection(currentVersion = BuildConfig.VERSION_NAME)
             }
 
             item(key = "about") {
@@ -659,6 +733,52 @@ private fun openUrl(context: Context, url: String) {
         context.startActivity(intent)
     } catch (_: Exception) {
         // Tarayıcı yoksa sessizce geç.
+    }
+}
+
+@Composable
+private fun NotificationPermissionRow(
+    title: String,
+    status: String,
+    ok: Boolean,
+    actionText: String?,
+    onAction: () -> Unit
+) {
+    val palette = LocalRasitPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = palette.text
+            )
+            Text(
+                text = status,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (ok) palette.accent else palette.muted
+            )
+        }
+        if (actionText != null) {
+            Spacer(Modifier.width(12.dp))
+            SecondaryButton(text = actionText, onClick = onAction)
+        }
+    }
+}
+
+private fun openAppNotificationSettings(context: Context) {
+    val notificationIntent = Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+        putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val fallback = Intent(
+        AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:${context.packageName}")
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (!runCatching { context.startActivity(notificationIntent) }.isSuccess) {
+        runCatching { context.startActivity(fallback) }
     }
 }
 

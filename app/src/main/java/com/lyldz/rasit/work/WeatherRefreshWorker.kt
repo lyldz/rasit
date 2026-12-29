@@ -11,6 +11,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.lyldz.rasit.RasitApplication
 import com.lyldz.rasit.alerts.WeatherAlertEvaluator
+import com.lyldz.rasit.data.model.Forecast
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
@@ -32,10 +33,12 @@ class WeatherRefreshWorker(
             val cities = container.cityRepository.cities.first()
             val selectedId = container.cityRepository.selectedCityId.first()
             val city = cities.firstOrNull { it.id == selectedId } ?: cities.firstOrNull()
+            var refreshedForecast: Forecast? = null
             if (city != null) {
                 val outcome = container.weatherRepository.refresh(city, settings)
                 val cached = outcome.cached
                 if (outcome.error == null && cached != null) {
+                    refreshedForecast = cached.forecast
                     val state = container.alertStateStore.load()
                     val now = System.currentTimeMillis()
                     val alerts = WeatherAlertEvaluator.evaluate(
@@ -52,6 +55,13 @@ class WeatherRefreshWorker(
                         )
                     }
                 }
+            }
+            if (!settings.liveNotificationEnabled) {
+                container.notificationHelper.cancelLiveWeather()
+            } else if (city != null && refreshedForecast != null) {
+                container.notificationHelper.showLiveWeather(refreshedForecast, city.name, settings)
+            } else if (city == null) {
+                container.notificationHelper.cancelLiveWeather()
             }
             container.widgetUpdater.updateAll()
             Result.success()

@@ -1,0 +1,389 @@
+package com.lyldz.rasit.data
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URI
+import java.net.URL
+import java.security.MessageDigest
+import java.util.Comparator
+
+data class UpdateInfo(
+    val version: String,
+    val downloadUrl: String,
+    val notes: String,
+    val sizeBytes: Long,
+    /** Aynı sürümün `<apk>.sha256` dosyası; varsa indirme için zorunludur. */
+    val sha256Url: String? = null,
+    val isPrerelease: Boolean = false
+)
+
+sealed interface DownloadResult {
+    data class Ok(val file: File) : DownloadResult
+    data object Failed : DownloadResult
+    data object HashMismatch : DownloadResult
+    data object IncompatibleApk : DownloadResult
+}
+
+/**
+ * GitHub Releases üzerinden uygulama içi güncelleme (lyldz/rasit).
+ *
+ * Güvenlik sınırları:
+ * - Yalnızca HTTPS, 443 portu ve GitHub alan adları (github.com, api.github.com,
+ *   objects.githubusercontent.com, release-assets.githubusercontent.com).
+ * - İndirme adresi yalnızca `github.com/lyldz/rasit/releases/download/<etiket>/<dosya>`.
+ * - Yönlendirmeler elle izlenir (en fazla 4 adım) ve her adımda allowlist doğrulanır.
+ * - Tüm istek başlıkları bağlantı açılmadan (`responseCode` okunmadan) önce uygulanır.
+ * - `.sha256` asset'i varsa zorunlu doğrulanır; ayrıca paket adı, versionCode ve
+ *   imza sertifikası kurulu uygulamayla karşılaştırılır.
+ * - `CancellationException` yutulmaz; yarım indirmeler ve eski `filesDir/updates/`
+ *   dosyaları temizlenir.
+ */
+object Updater {
+    private const val REPO = "lyldz/rasit"
+    private const val RELEASES_URL = "https://api.github.com/repos/$REPO/releases?per_page=10"
+    private val API_HEADERS = mapOf("Accept" to "application/vnd.github+json")
+    private const val TRUSTED_HOST = "github.com"
+    private val TRUSTED_PATH = Regex("^/$REPO/releases/download/[^/]+/[^/]+$")
+    private val TRUSTED_DOWNLOAD_HOSTS = setOf(
+        TRUSTED_HOST,
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    )
+    private val API_HOSTS = setOf("api.github.com")
+    private val TRUSTED_REDIRECT_HOSTS = TRUSTED_DOWNLOAD_HOSTS + API_HOSTS
+    private const val MAX_APK_BYTES = 150L * 1024 * 1024
+    private const val MAX_REDIRECTS = 4
+    internal const val UPDATE_DIR_NAME = "updates"
+    internal const val STALE_UPDATE_MS = 24L * 60L * 60L * 1000L
+    const val USER_AGENT = "rasit-android"
+
+    /** "v0.3.0" > "0.2.0" gibi sayısal sürüm karşılaştırması. */
+    fun isNewer(remote: String, current: String): Boolean = compareVersions(remote, current) > 0
+
+    private fun compareVersions(a: String, b: String): Int {
+        fun parts(v: String): List<Int> = v.removePrefix("v").trim()
+            .split('.')
+            .map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+        val pa = parts(a)
+        val pb = parts(b)
+        for (i in 0 until maxOf(pa.size, pb.size)) {
+            val x = pa.getOrElse(i) { 0 }
+            val y = pb.getOrElse(i) { 0 }
+            if (x != y) return x.compareTo(y)
+        }
+        return 0
+    }
+
+    /** İndirme adresi yalnızca bu deponun GitHub sürüm adresi olabilir (https, port 443, sorgu/parça/userinfo yok). */
+    fun isTrustedUrl(url: String): Boolean = runCatching {
+        val uri = URI(url)
+        uri.scheme?.equals("https", ignoreCase = true) == true &&
+            uri.host?.equals(TRUSTED_HOST, ignoreCase = true) == true &&
+            (uri.port == -1 || uri.port == 443) &&
+            uri.rawUserInfo == null &&
+            uri.rawQuery == null &&
+            uri.rawFragment == null &&
+            uri.rawPath?.let(TRUSTED_PATH::matches) == true
+    }.getOrDefault(false)
+
+    internal fun isAllowedRedirectHost(host: String?): Boolean =
+        host != null && TRUSTED_REDIRECT_HOSTS.any { it.equals(host, ignoreCase = true) }
+
+    internal fun isAllowedRedirectUrl(url: URL): Boolean =
+        url.protocol.equals("https", ignoreCase = true) &&
+            (url.port == -1 || url.port == 443) &&
+            url.userInfo == null &&
+            isAllowedRedirectHost(url.host)
+
+    /** Sürüm notundan okunur bir özet çıkarır. */
+    fun cleanNotes(body: String): String {
+        val bullets = body.lines()
+            .map { it.trim() }
+            .filter { it.startsWith("- ") || it.startsWith("* ") }
+            .joinToString("\n") { "• " + it.drop(2).replace("**", "").replace("`", "") }
+        if (bullets.isNotBlank()) return bullets
+        return body.replace("**", "")
+            .replace("`", "")
+            .lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .joinToString("\n")
+            .take(600)
+    }
+
+    /** `sha256sum` çıktısından ("<64 hex>  dosya") özeti alır; biçim bozuksa null. */
+    fun parseSha256(text: String): String? =
+        text.trim().split(Regex("\\s+")).firstOrNull()?.lowercase()?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+
+    fun sha256Of(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(32 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun selectApkAsset(assets: List<Pair<String, JSONObject>>): Pair<String, JSONObject>? {
+        val apks = assets.filter { it.first.endsWith(".apk", ignoreCase = true) }
+        return apks.firstOrNull { it.first.equals("app-release.apk", ignoreCase = true) }
+            ?: apks.firstOrNull { it.first.contains("release", ignoreCase = true) }
+            ?: apks.firstOrNull()
+    }
+
+    private fun parseReleaseObject(o: JSONObject): UpdateInfo? {
+        if (o.optBoolean("draft", false)) return null
+        val tag = o.optString("tag_name", "").takeIf { it.isNotEmpty() } ?: return null
+        val assets = o.optJSONArray("assets") ?: return null
+        val trusted = ArrayList<Pair<String, JSONObject>>()
+        val urls = mutableMapOf<String, String>()
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name", "")
+            val url = asset.optString("browser_download_url", "")
+            if (name.isEmpty() || url.isEmpty() || !isTrustedUrl(url)) continue
+            trusted.add(name to asset)
+            urls[name] = url
+        }
+        val (apkName, apkObject) = selectApkAsset(trusted) ?: return null
+        val shaName = "$apkName.sha256"
+        return UpdateInfo(
+            version = tag,
+            downloadUrl = urls.getValue(apkName),
+            notes = cleanNotes(o.optString("body", "")),
+            sizeBytes = apkObject.optLong("size", 0L),
+            sha256Url = urls[shaName],
+            isPrerelease = o.optBoolean("prerelease", false)
+        )
+    }
+
+    /** `releases?per_page=10` yanıtını ayrıştırır; taslakları ve güvenilir APK'sı olmayanları atlar. */
+    internal fun parseReleases(json: String): List<UpdateInfo> = runCatching {
+        val array = JSONArray(json)
+        val result = ArrayList<UpdateInfo>(array.length())
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            parseReleaseObject(item)?.let(result::add)
+        }
+        result
+    }.getOrDefault(emptyList())
+
+    /**
+     * Kararlı sürüm varsa en yüksek kararlı sürümü seçer (ön sürümler kararlı kanala
+     * sunulmaz). Hiç kararlı sürüm yoksa (ör. ilk deneme sürümü) en yüksek ön sürümü seçer.
+     */
+    internal fun selectUpdate(releases: List<UpdateInfo>): UpdateInfo? {
+        if (releases.isEmpty()) return null
+        val comparator = Comparator<UpdateInfo> { a, b -> compareVersions(a.version, b.version) }
+        val stable = releases.filter { !it.isPrerelease }
+        return if (stable.isNotEmpty()) stable.maxWithOrNull(comparator)
+        else releases.filter { it.isPrerelease }.maxWithOrNull(comparator)
+    }
+
+    fun currentVersion(ctx: Context): String =
+        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "0"
+
+    internal fun open(
+        url: String,
+        timeout: Int,
+        headers: Map<String, String> = emptyMap(),
+        isAllowedRedirect: (URL) -> Boolean = ::isAllowedRedirectUrl,
+    ): HttpURLConnection {
+        var current = URL(url)
+        repeat(MAX_REDIRECTS + 1) { attempt ->
+            val conn = (current.openConnection() as HttpURLConnection).apply {
+                connectTimeout = timeout
+                readTimeout = timeout
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", USER_AGENT)
+                // Tüm başlıklar bağlantı açılmadan (responseCode okunmadan) önce uygulanır.
+                headers.forEach { (name, value) -> setRequestProperty(name, value) }
+            }
+            val code = try {
+                conn.responseCode
+            } catch (e: Throwable) {
+                conn.disconnect()
+                throw e
+            }
+            if (code in 300..399 && code != 304) {
+                val location = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (attempt == MAX_REDIRECTS) throw IOException("Too many redirects")
+                if (location.isNullOrBlank()) throw IOException("Redirect without location")
+                val next = URL(current, location)
+                if (!isAllowedRedirect(next)) throw IOException("Untrusted redirect host")
+                current = next
+            } else {
+                return conn
+            }
+        }
+        throw IOException("Too many redirects")
+    }
+
+    suspend fun fetchLatest(): UpdateInfo? = fetchLatest(RELEASES_URL)
+
+    internal suspend fun fetchLatest(
+        url: String,
+        isAllowedRedirect: (URL) -> Boolean = ::isAllowedRedirectUrl,
+    ): UpdateInfo? = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = open(url, 8000, API_HEADERS, isAllowedRedirect)
+            try {
+                if (conn.responseCode != 200) {
+                    null
+                } else {
+                    parseReleases(conn.inputStream.bufferedReader().use { it.readText() })
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+            ?.let(::selectUpdate)
+    }
+
+    private fun fetchText(url: String): String? = runCatching {
+        val conn = open(url, 8000)
+        try {
+            if (conn.responseCode == 200) conn.inputStream.bufferedReader().use { it.readText() } else null
+        } finally {
+            conn.disconnect()
+        }
+    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+
+    internal fun updatesDir(ctx: Context): File = File(ctx.filesDir, UPDATE_DIR_NAME)
+
+    /** `filesDir/updates/` içindeki eski APK/geçici dosyaları temizler; silinen dosya sayısını döner. */
+    internal fun cleanupStaleUpdates(
+        dir: File,
+        now: Long = System.currentTimeMillis(),
+        maxAgeMs: Long = STALE_UPDATE_MS
+    ): Int {
+        if (!dir.isDirectory) return 0
+        var deleted = 0
+        dir.listFiles()?.forEach { file ->
+            if (file.isFile && now - file.lastModified() > maxAgeMs && file.delete()) {
+                deleted++
+            }
+        }
+        return deleted
+    }
+
+    private fun isCompatibleUpdate(ctx: Context, apk: File): Boolean {
+        return runCatching {
+            val pm = ctx.packageManager
+            val flags = PackageManager.GET_SIGNING_CERTIFICATES
+            val archive = pm.getPackageArchiveInfo(apk.path, flags) ?: return false
+            val installed = pm.getPackageInfo(ctx.packageName, flags)
+            if (archive.packageName != ctx.packageName ||
+                PackageInfoCompat.getLongVersionCode(archive) <= PackageInfoCompat.getLongVersionCode(installed)
+            ) return false
+            signingCertificatesMatch(
+                archive.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet(),
+                installed.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet()
+            )
+        }.getOrDefault(false)
+    }
+
+    internal fun signingCertificatesMatch(archive: Set<String>?, own: Set<String>?): Boolean =
+        !archive.isNullOrEmpty() && !own.isNullOrEmpty() && archive == own
+
+    /**
+     * APK'yı `filesDir/updates/` altına indirir ve doğrular.
+     * [onProgress] ana iş parçacığında (indirilen bayt, toplam bayt; toplam bilinmiyorsa <= 0) çağrılır.
+     */
+    suspend fun download(
+        ctx: Context,
+        info: UpdateInfo,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
+    ): DownloadResult {
+        if (!isTrustedUrl(info.downloadUrl) || info.sizeBytes > MAX_APK_BYTES) return DownloadResult.Failed
+        val expectedSha = if (info.sha256Url != null) {
+            val shaUrl = info.sha256Url.takeIf(::isTrustedUrl) ?: return DownloadResult.HashMismatch
+            val text = fetchText(shaUrl) ?: return DownloadResult.HashMismatch
+            parseSha256(text) ?: return DownloadResult.HashMismatch
+        } else {
+            null
+        }
+        return withContext(Dispatchers.IO) {
+            val dir = updatesDir(ctx)
+            var destination: File? = null
+            var keepFile = false
+            var connection: HttpURLConnection? = null
+            try {
+                if (!dir.exists() && !dir.mkdirs()) return@withContext DownloadResult.Failed
+                cleanupStaleUpdates(dir, System.currentTimeMillis())
+                connection = open(info.downloadUrl, 30_000)
+                if (connection.responseCode != 200) return@withContext DownloadResult.Failed
+                val total = connection.contentLengthLong
+                if (total > MAX_APK_BYTES) return@withContext DownloadResult.Failed
+                val temp = File.createTempFile("rasit-", ".apk", dir)
+                destination = temp
+                var done = 0L
+                var lastReport = 0L
+                connection.inputStream.use { input ->
+                    temp.outputStream().use { output ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            done += n
+                            if (done > MAX_APK_BYTES) return@withContext DownloadResult.Failed
+                            output.write(buf, 0, n)
+                            val now = System.currentTimeMillis()
+                            if (now - lastReport >= 150) {
+                                lastReport = now
+                                withContext(Dispatchers.Main) { onProgress(done, total) }
+                            }
+                        }
+                    }
+                }
+                if (done <= 0 || (total > 0 && done != total)) return@withContext DownloadResult.Failed
+                withContext(Dispatchers.Main) { onProgress(done, total) }
+                when {
+                    expectedSha != null && sha256Of(temp) != expectedSha -> DownloadResult.HashMismatch
+                    !isCompatibleUpdate(ctx, temp) -> DownloadResult.IncompatibleApk
+                    else -> {
+                        keepFile = true
+                        DownloadResult.Ok(temp)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                DownloadResult.Failed
+            } finally {
+                connection?.disconnect()
+                if (!keepFile) runCatching { destination?.delete() }
+            }
+        }
+    }
+
+    /** Sistemin paket yükleyicisini FileProvider URI'siyle açar. */
+    fun install(ctx: Context, apk: File) {
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", apk)
+        ctx.startActivity(
+            Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }
+}

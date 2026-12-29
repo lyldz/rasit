@@ -49,6 +49,7 @@ data class Settings(
     val geoEnabled: Boolean = true,
     val customGeocodingUrl: String = "",
     val notificationsEnabled: Boolean = true,
+    val liveNotificationEnabled: Boolean = true,
     val rainThresholdPercent: Int = 50,
     val severeWeatherEnabled: Boolean = true
 ) {

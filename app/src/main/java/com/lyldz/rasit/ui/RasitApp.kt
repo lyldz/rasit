@@ -195,7 +195,8 @@ private fun AppScaffold(viewModel: RasitViewModel, settings: Settings) {
                             )
                             Tab.SETTINGS -> SettingsScreen(
                                 settings = settings,
-                                onUpdate = { viewModel.updateSettings(it) }
+                                onUpdate = { viewModel.updateSettings(it) },
+                                onLiveRefresh = { viewModel.syncLiveNotification() }
                             )
                         }
                     }

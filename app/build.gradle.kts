@@ -5,7 +5,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appVersion = "0.1.0"
+val appVersion = "0.1.1"
+val (major, minor, patch) = appVersion.split(".").map { it.toInt() }
 
 val releaseKeystorePath = System.getenv("KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
 val releaseKeystoreFile = releaseKeystorePath?.let { file(it) }
@@ -27,7 +28,7 @@ android {
         applicationId = "com.lyldz.rasit"
         minSdk = 31
         targetSdk = 37
-        versionCode = 1
+        versionCode = major * 10000 + minor * 100 + patch
         versionName = appVersion
     }
 

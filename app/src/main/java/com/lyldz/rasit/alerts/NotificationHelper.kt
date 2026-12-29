@@ -13,25 +13,65 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.lyldz.rasit.MainActivity
 import com.lyldz.rasit.R
+import com.lyldz.rasit.data.model.Forecast
+import com.lyldz.rasit.data.model.Settings
 
 class NotificationHelper(private val context: Context) {
 
     fun ensureChannel() {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        val channel = NotificationChannel(
+        val alertsChannel = NotificationChannel(
             CHANNEL_ID,
             "Hava uyarıları",
             NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
             description = "Yağmur ve şiddetli hava uyarıları"
         }
-        manager.createNotificationChannel(channel)
+        val liveChannel = NotificationChannel(
+            LIVE_CHANNEL_ID,
+            "Canlı hava durumu",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "Üst çubuk ve kilit ekranında sürekli hava durumu güncellemesi"
+            setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
+        }
+        manager.createNotificationChannel(alertsChannel)
+        manager.createNotificationChannel(liveChannel)
     }
 
     fun hasPermission(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
         return ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
+    }
+
+    fun areNotificationsEnabled(): Boolean =
+        NotificationManagerCompat.from(context).areNotificationsEnabled()
+
+    fun canPostPromotedNotifications(): Boolean =
+        LiveWeatherNotification.canPostPromoted(context)
+
+    /**
+     * Canlı hava durumu bildirimini günceller; kapalıysa veya izin yoksa kaldırır/atlar.
+     * API 36+ cihazlarda Android Canlı Güncellemeler API'si, alt sürümlerde sessiz sürekli bildirim kullanılır.
+     */
+    fun showLiveWeather(forecast: Forecast, cityName: String, settings: Settings) {
+        if (!settings.liveNotificationEnabled) {
+            cancelLiveWeather()
+            return
+        }
+        if (!hasPermission() || !areNotificationsEnabled()) return
+        ensureChannel()
+        val content = LiveWeatherFormat.build(forecast, cityName, settings)
+        runCatching {
+            LiveWeatherNotification.show(context, LIVE_CHANNEL_ID, content)
+        }
+    }
+
+    fun cancelLiveWeather() {
+        LiveWeatherNotification.cancel(context)
     }
 
     fun notifyAlert(alert: WeatherAlert) {
@@ -66,6 +106,7 @@ class NotificationHelper(private val context: Context) {
 
     companion object {
         const val CHANNEL_ID = "weather_alerts"
+        const val LIVE_CHANNEL_ID = "weather_live"
         private const val NOTIFICATION_ID_BASE = 2100
     }
 }

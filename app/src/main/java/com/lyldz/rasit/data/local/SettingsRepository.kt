@@ -29,6 +29,7 @@ object PrefKeys {
     val GEO_ENABLED = booleanPreferencesKey("settings_geo_enabled")
     val CUSTOM_GEOCODING_URL = stringPreferencesKey("settings_custom_geocoding_url")
     val NOTIFICATIONS_ENABLED = booleanPreferencesKey("settings_notifications_enabled")
+    val LIVE_NOTIFICATION_ENABLED = booleanPreferencesKey("settings_live_notification_enabled")
     val RAIN_THRESHOLD = intPreferencesKey("settings_rain_threshold")
     val SEVERE_WEATHER_ENABLED = booleanPreferencesKey("settings_severe_enabled")
 
@@ -54,6 +55,7 @@ fun Preferences.toSettings(): Settings = Settings(
     geoEnabled = this[PrefKeys.GEO_ENABLED] ?: true,
     customGeocodingUrl = this[PrefKeys.CUSTOM_GEOCODING_URL] ?: "",
     notificationsEnabled = this[PrefKeys.NOTIFICATIONS_ENABLED] ?: true,
+    liveNotificationEnabled = this[PrefKeys.LIVE_NOTIFICATION_ENABLED] ?: true,
     rainThresholdPercent = (this[PrefKeys.RAIN_THRESHOLD] ?: 50).coerceIn(5, 95),
     severeWeatherEnabled = this[PrefKeys.SEVERE_WEATHER_ENABLED] ?: true
 )
@@ -79,6 +81,7 @@ class SettingsRepository(private val dataStore: DataStore<Preferences>) {
             prefs[PrefKeys.GEO_ENABLED] = next.geoEnabled
             prefs[PrefKeys.CUSTOM_GEOCODING_URL] = next.customGeocodingUrl
             prefs[PrefKeys.NOTIFICATIONS_ENABLED] = next.notificationsEnabled
+            prefs[PrefKeys.LIVE_NOTIFICATION_ENABLED] = next.liveNotificationEnabled
             prefs[PrefKeys.RAIN_THRESHOLD] = next.rainThresholdPercent.coerceIn(5, 95)
             prefs[PrefKeys.SEVERE_WEATHER_ENABLED] = next.severeWeatherEnabled
         }
