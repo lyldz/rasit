@@ -1,6 +1,8 @@
 package com.lyldz.rasit.ui
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -31,6 +33,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 data class HomeState(
     val city: SavedCity? = null,
@@ -96,16 +100,37 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
 
+    private val _updateResumeTick = MutableStateFlow(0)
+    val updateResumeTick: StateFlow<Int> = _updateResumeTick.asStateFlow()
+
     private var selectedCity: SavedCity? = null
     private var refreshJob: Job? = null
     private var searchJob: Job? = null
     private var radarJob: Job? = null
     private var updateJob: Job? = null
-    private var updateAttempt = 0
+    private val updateAttempt = AtomicInteger(0)
+    private val foregroundActivities = AtomicInteger(0)
     private var settingsInitialized = false
     private var lastSettings = Settings()
 
+    private val activityLifecycleCallbacks = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityStarted(activity: Activity) {
+            foregroundActivities.incrementAndGet()
+        }
+
+        override fun onActivityStopped(activity: Activity) {
+            foregroundActivities.updateAndGet { count -> (count - 1).coerceAtLeast(0) }
+        }
+
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+        override fun onActivityResumed(activity: Activity) = Unit
+        override fun onActivityPaused(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+        override fun onActivityDestroyed(activity: Activity) = Unit
+    }
+
     init {
+        appContext.registerActivityLifecycleCallbacks(activityLifecycleCallbacks)
         viewModelScope.launch {
             settingsRepository.settings.collect { current ->
                 val relevantChange = settingsInitialized && (
@@ -446,15 +471,17 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
         _radar.update { it.copy(isPlaying = false) }
     }
 
+    private fun isAppInForeground(): Boolean = foregroundActivities.get() > 0
+
     /** Güncellemeleri GitHub Releases üzerinden denetler; indirme durumundan bağımsız yaşam döngüsü ViewModel'dedir. */
     fun checkForUpdates() {
         if (_updateState.value is UpdateUiState.Checking || _updateState.value is UpdateUiState.Downloading) return
         updateJob?.cancel()
-        val attempt = ++updateAttempt
+        val attempt = updateAttempt.incrementAndGet()
         _updateState.value = UpdateUiState.Checking
         updateJob = viewModelScope.launch {
             val info = Updater.fetchLatest()
-            if (updateAttempt == attempt) {
+            if (updateAttempt.get() == attempt) {
                 _updateState.value = when {
                     info == null -> UpdateUiState.Failed(
                         "Güncelleme bilgisi alınamadı. İnternet bağlantınızı kontrol edip tekrar deneyin."
@@ -467,20 +494,24 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Güncellemeyi indirir ve kurulum ekranını açar. İndirme ViewModel kapsamında sürer;
-     * Ayarlar'dan çıkmak, sekmeyi değiştirmek veya kaydırmak indirmeyi iptal etmez.
-     * Yalnızca [cancelUpdateDownload] veya ViewModel'in temizlenmesi iptal eder.
+     * Güncellemeyi indirir. İndirme ViewModel kapsamında sürer; Ayarlar'dan çıkmak, sekmeyi
+     * değiştirmek veya kaydırmak indirmeyi iptal etmez. Yalnızca [cancelUpdateDownload]
+     * veya ViewModel'in temizlenmesi iptal eder.
+     *
+     * İndirme bittiğinde uygulama ön plandaysa kurulum ekranı doğrudan açılır; arka plandaysa
+     * Android arka plan başlatma kısıtına takılmamak için [UpdateUiState.ReadyToInstall]
+     * durumunda bekletilir ve ilk `ON_RESUME` olayında kurulum ekranı açılır.
      */
     fun startUpdateDownload(info: UpdateInfo) {
         if (_updateState.value is UpdateUiState.Downloading) return
         updateJob?.cancel()
-        val attempt = ++updateAttempt
+        val attempt = updateAttempt.incrementAndGet()
         _updateState.value = UpdateUiState.Downloading(info, 0L, info.sizeBytes)
         updateJob = viewModelScope.launch {
             try {
                 val result = Updater.download(appContext, info) { done, total ->
                     _updateState.update { state ->
-                        if (updateAttempt == attempt && state is UpdateUiState.Downloading &&
+                        if (updateAttempt.get() == attempt && state is UpdateUiState.Downloading &&
                             state.info.downloadUrl == info.downloadUrl
                         ) {
                             state.copy(downloadedBytes = done, totalBytes = total)
@@ -489,16 +520,16 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
-                if (updateAttempt != attempt) return@launch
-                _updateState.value = when (result) {
-                    is DownloadResult.Ok -> {
-                        val launched = runCatching { Updater.install(appContext, result.file) }.isSuccess
-                        if (launched) {
-                            UpdateUiState.Installing(info)
-                        } else {
-                            UpdateUiState.Failed("Kurulum ekranı açılamadı.", info)
-                        }
+                if (updateAttempt.get() != attempt) return@launch
+                if (result is DownloadResult.Ok) {
+                    if (isAppInForeground()) {
+                        launchInstall(info, result.file)
+                    } else {
+                        _updateState.value = UpdateUiState.ReadyToInstall(info, result.file, autoInstall = true)
                     }
+                    return@launch
+                }
+                _updateState.value = when (result) {
                     DownloadResult.HashMismatch ->
                         UpdateUiState.Failed("İndirilen dosyanın SHA-256 özeti uyuşmuyor. Güncelleme iptal edildi.", info)
                     DownloadResult.NetworkError ->
@@ -507,17 +538,58 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
                         UpdateUiState.Failed("İndirilen APK bu uygulamayla uyumlu değil (paket adı, sürüm veya imza farklı).", info)
                     DownloadResult.Failed ->
                         UpdateUiState.Failed("Güncelleme indirilemedi. Lütfen tekrar deneyin.", info)
+                    is DownloadResult.Ok ->
+                        UpdateUiState.Failed("Güncelleme indirilemedi. Lütfen tekrar deneyin.", info)
                 }
             } catch (e: CancellationException) {
-                if (updateAttempt == attempt) {
+                if (updateAttempt.get() == attempt) {
                     _updateState.update { state ->
                         if (state is UpdateUiState.Downloading) UpdateUiState.Available(state.info) else state
                     }
                 }
                 throw e
             } finally {
-                if (updateAttempt == attempt) updateJob = null
+                if (updateAttempt.get() == attempt) updateJob = null
             }
+        }
+    }
+
+    private fun launchInstall(info: UpdateInfo, apkFile: File) {
+        if (!apkFile.exists()) {
+            _updateState.value = UpdateUiState.Failed(
+                "İndirilen güncelleme dosyası bulunamadı. Lütfen güncellemeyi yeniden indirin.",
+                info
+            )
+            return
+        }
+        val launched = runCatching { Updater.install(appContext, apkFile) }.isSuccess
+        _updateState.value = if (launched) {
+            UpdateUiState.Installing(info, apkFile)
+        } else {
+            UpdateUiState.Failed("Kurulum ekranı açılamadı.", info)
+        }
+    }
+
+    /** İndirilmiş APK'yı yeniden indirmeden kurulum ekranına verir (ReadyToInstall veya Installing). */
+    fun installReadyUpdate() {
+        val current = _updateState.value
+        val info: UpdateInfo
+        val apkFile: File
+        when (current) {
+            is UpdateUiState.ReadyToInstall -> {
+                info = current.info
+                apkFile = current.apkFile
+            }
+            is UpdateUiState.Installing -> {
+                info = current.info
+                apkFile = current.apkFile
+            }
+            else -> return
+        }
+        if (isAppInForeground()) {
+            launchInstall(info, apkFile)
+        } else if (current is UpdateUiState.ReadyToInstall) {
+            _updateState.value = current.copy(autoInstall = true)
         }
     }
 
@@ -525,19 +597,37 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelUpdateDownload() {
         val current = _updateState.value
         if (current is UpdateUiState.Downloading) {
-            updateAttempt++
+            updateAttempt.incrementAndGet()
             updateJob?.cancel()
             updateJob = null
             _updateState.value = UpdateUiState.Available(current.info)
         }
     }
 
-    /** Kurulum ekranından/izin ayarlarından dönüşte tekrar denemeye izin verir. */
+    /**
+     * Her `ON_RESUME` olayında çağrılır (RasitApp'te her zaman compose olan bileşen):
+     * - Kurulum ekranından dönüşte [UpdateUiState.Installing] -> [UpdateUiState.ReadyToInstall]
+     *   (yeniden indirme gerekmeden tekrar kurulabilir, denetleme açık kalır).
+     * - Arka planda tamamlanan indirme için ilk ön plan dönüşünde kurulum ekranını açar.
+     */
     fun onUpdateResume() {
-        val current = _updateState.value
-        if (current is UpdateUiState.Installing) {
-            _updateState.value = UpdateUiState.Available(current.info)
+        _updateResumeTick.update { it + 1 }
+        when (val current = _updateState.value) {
+            is UpdateUiState.Installing -> {
+                _updateState.value = UpdateUiState.ReadyToInstall(current.info, current.apkFile, autoInstall = false)
+            }
+            is UpdateUiState.ReadyToInstall -> {
+                if (current.autoInstall && isAppInForeground()) {
+                    launchInstall(current.info, current.apkFile)
+                }
+            }
+            else -> Unit
         }
+    }
+
+    override fun onCleared() {
+        appContext.unregisterActivityLifecycleCallbacks(activityLifecycleCallbacks)
+        super.onCleared()
     }
 
     companion object {

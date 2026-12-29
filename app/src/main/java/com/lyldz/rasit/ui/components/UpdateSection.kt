@@ -23,8 +23,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import com.lyldz.rasit.data.UpdateInfo
 import com.lyldz.rasit.ui.UpdateUiState
 import com.lyldz.rasit.ui.theme.LocalRasitPalette
@@ -52,21 +50,19 @@ internal fun formatUpdateProgress(downloadedBytes: Long, totalBytes: Long): Stri
 fun UpdateSection(
     currentVersion: String,
     state: UpdateUiState,
+    resumeTick: Int,
     onCheck: () -> Unit,
     onDownload: (UpdateInfo) -> Unit,
     onCancelDownload: () -> Unit,
-    onResume: () -> Unit,
+    onInstallReady: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val palette = LocalRasitPalette.current
-    var canInstall by remember { mutableStateOf(context.packageManager.canRequestPackageInstalls()) }
+    // ON_RESUME her zaman compose olan RasitApp'te ViewModel'e iletilir; tick değişimi burada
+    // kurulum izni durumunun da tazelenmesini sağlar (UpdateSection kaydırma ile disposed olsa bile).
+    val canInstall = remember(resumeTick) { context.packageManager.canRequestPackageInstalls() }
     var installPermissionRequested by remember { mutableStateOf(false) }
-
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        canInstall = context.packageManager.canRequestPackageInstalls()
-        onResume()
-    }
 
     fun openInstallPermission() {
         installPermissionRequested = true
@@ -201,11 +197,53 @@ fun UpdateSection(
                 )
                 Spacer(Modifier.height(8.dp))
             }
+            is UpdateUiState.ReadyToInstall -> {
+                Text(
+                    text = "Yeni sürüm: ${current.info.version} indirildi",
+                    style = MaterialTheme.typography.titleMedium.tnum(),
+                    color = palette.text
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Kuruluma hazır. Yeniden indirmeniz gerekmez; kurulumdan vazgeçip dönseniz bile buradan tekrar açabilirsiniz.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.muted
+                )
+                if (installPermissionRequested && !canInstall) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Kurulum izni gerekli: açılan ekranda bu kaynak için uygulama yükleme iznini açıp geri dönün.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.warn
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                if (canInstall) {
+                    PrimaryButton(
+                        text = "Güncellemeyi kur",
+                        onClick = onInstallReady,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    PrimaryButton(
+                        text = "Kurulum iznini ver",
+                        onClick = { openInstallPermission() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             is UpdateUiState.Installing -> {
                 Text(
-                    text = "${current.info.version} sürümü indirildi. Kurulum ekranı açıldı; talimatları izleyerek güncellemeyi tamamlayın.",
+                    text = "${current.info.version} sürümü kuruluyor. Kurulum ekranı açıldı; talimatları izleyerek güncellemeyi tamamlayın.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.accent
+                )
+                Spacer(Modifier.height(8.dp))
+                SecondaryButton(
+                    text = "Kurulum ekranını yeniden aç",
+                    onClick = onInstallReady,
+                    modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
             }
@@ -239,8 +277,7 @@ fun UpdateSection(
             text = "Güncellemeleri denetle",
             onClick = onCheck,
             enabled = state !is UpdateUiState.Checking &&
-                state !is UpdateUiState.Downloading &&
-                state !is UpdateUiState.Installing,
+                state !is UpdateUiState.Downloading,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(6.dp))

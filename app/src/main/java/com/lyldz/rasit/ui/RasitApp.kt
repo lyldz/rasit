@@ -90,6 +90,7 @@ private fun AppScaffold(viewModel: RasitViewModel, settings: Settings) {
     val search by viewModel.search.collectAsStateWithLifecycle()
     val radar by viewModel.radar.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val updateResumeTick by viewModel.updateResumeTick.collectAsStateWithLifecycle()
     val locationBusy by viewModel.locationBusy.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
 
@@ -102,6 +103,8 @@ private fun AppScaffold(viewModel: RasitViewModel, settings: Settings) {
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        // UpdateSection LazyColumn içinde dispose olabildiği için kurulum/izin dönüşü burada ele alınır.
+        viewModel.onUpdateResume()
         viewModel.refreshIfStale()
     }
     BackHandler(enabled = tab != Tab.HOME) {
@@ -199,10 +202,11 @@ private fun AppScaffold(viewModel: RasitViewModel, settings: Settings) {
                                 onUpdate = { viewModel.updateSettings(it) },
                                 onLiveRefresh = { viewModel.syncLiveNotification() },
                                 updateState = updateState,
+                                updateResumeTick = updateResumeTick,
                                 onCheckUpdates = { viewModel.checkForUpdates() },
                                 onDownloadUpdate = { viewModel.startUpdateDownload(it) },
                                 onCancelUpdateDownload = { viewModel.cancelUpdateDownload() },
-                                onUpdateResume = { viewModel.onUpdateResume() }
+                                onInstallReady = { viewModel.installReadyUpdate() }
                             )
                         }
                     }

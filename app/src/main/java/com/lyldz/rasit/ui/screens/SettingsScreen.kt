@@ -88,10 +88,11 @@ fun SettingsScreen(
     onUpdate: ((Settings) -> Settings) -> Unit,
     onLiveRefresh: () -> Unit = {},
     updateState: UpdateUiState = UpdateUiState.Idle,
+    updateResumeTick: Int = 0,
     onCheckUpdates: () -> Unit = {},
     onDownloadUpdate: (UpdateInfo) -> Unit = {},
     onCancelUpdateDownload: () -> Unit = {},
-    onUpdateResume: () -> Unit = {}
+    onInstallReady: () -> Unit = {}
 ) {
     val palette = LocalRasitPalette.current
     val context = LocalContext.current
@@ -517,7 +518,7 @@ fun SettingsScreen(
                         Spacer(Modifier.height(8.dp))
                         SecondaryButton(
                             text = "Bildirim ayarlarını aç",
-                            onClick = { openAppNotificationSettings(context) },
+                            onClick = { openLiveNotificationSettings(context) },
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(Modifier.height(8.dp))
@@ -540,10 +541,11 @@ fun SettingsScreen(
                 UpdateSection(
                     currentVersion = BuildConfig.VERSION_NAME,
                     state = updateState,
+                    resumeTick = updateResumeTick,
                     onCheck = onCheckUpdates,
                     onDownload = onDownloadUpdate,
                     onCancelDownload = onCancelUpdateDownload,
-                    onResume = onUpdateResume
+                    onInstallReady = onInstallReady
                 )
             }
 
@@ -783,6 +785,21 @@ private fun NotificationPermissionRow(
 }
 
 private fun openAppNotificationSettings(context: Context) {
+    val notificationIntent = Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+        putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val fallback = Intent(
+        AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:${context.packageName}")
+    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (!runCatching { context.startActivity(notificationIntent) }.isSuccess) {
+        runCatching { context.startActivity(fallback) }
+    }
+}
+
+/** Canlı güncelleme izni API 36+ için özel ekran; yoksa uygulama bildirim ayarlarına düşer. */
+private fun openLiveNotificationSettings(context: Context) {
     val candidates = ArrayList<Intent>()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
         candidates.add(
