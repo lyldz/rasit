@@ -1,5 +1,7 @@
 package com.lyldz.rasit.ui.screens
 
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,14 +16,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +38,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.lyldz.rasit.data.model.RadarFrame
 import com.lyldz.rasit.data.model.RadarTileSource
 import com.lyldz.rasit.data.model.SavedCity
+import com.lyldz.rasit.data.model.WeatherError
+import com.lyldz.rasit.radar.MapLibreBootstrap
+import com.lyldz.rasit.radar.RadarOverlay
+import com.lyldz.rasit.radar.RadarUiPolicy
 import com.lyldz.rasit.radar.RainViewerRadarSource
 import com.lyldz.rasit.ui.RadarState
 import com.lyldz.rasit.ui.components.EmptyState
@@ -58,7 +66,11 @@ import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.sources.RasterSource
 import org.maplibre.android.style.sources.TileSet
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
+
+private const val STYLE_LOAD_TIMEOUT_MS = 15_000L
+private const val MAP_READY_TIMEOUT_MS = 15_000L
 
 @Composable
 fun RadarScreen(
@@ -73,6 +85,9 @@ fun RadarScreen(
     onPause: () -> Unit
 ) {
     val palette = LocalRasitPalette.current
+    var mapAttempt by remember { mutableStateOf(0) }
+    var mapError by remember { mutableStateOf<WeatherError?>(null) }
+
     LaunchedEffect(Unit) { onLoad() }
     DisposableEffect(Unit) {
         onDispose { onPause() }
@@ -86,7 +101,20 @@ fun RadarScreen(
         }
     }
 
+    val retryMapAndData: () -> Unit = {
+        mapError = null
+        mapAttempt += 1
+        onRetry()
+    }
     val frame = state.frames.getOrNull(state.selectedIndex)
+    val overlay = RadarUiPolicy.overlay(
+        mapError = mapError,
+        apiError = state.error,
+        isLoading = state.isLoading,
+        frameCount = state.frames.size,
+        loadedOnce = state.loadedOnce
+    )
+
     Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
         Row(
             modifier = Modifier
@@ -109,56 +137,73 @@ fun RadarScreen(
             IconActionButton(
                 kind = LineIconKind.REFRESH,
                 contentDescription = "Radarı yenile",
-                onClick = onRetry,
+                onClick = { if (mapError != null) retryMapAndData() else onRetry() },
                 enabled = !state.isLoading
             )
         }
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-            RadarMap(
-                frames = state.frames,
-                selectedIndex = state.selectedIndex,
-                city = city,
-                tileSource = tileSource,
-                darkTheme = palette.isDark,
-                modifier = Modifier.fillMaxSize()
-            )
-
-            if (state.isLoading && state.frames.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxSize().background(palette.background),
-                    contentAlignment = Alignment.Center
-                ) {
-                    LoadingState(message = "Radar görüntüleri yükleniyor")
-                }
+            key(mapAttempt) {
+                RadarMap(
+                    frames = state.frames,
+                    selectedIndex = state.selectedIndex,
+                    city = city,
+                    tileSource = tileSource,
+                    darkTheme = palette.isDark,
+                    onError = { error -> mapError = error },
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
-            if (state.error != null && state.frames.isEmpty() && !state.isLoading) {
-                Box(
-                    modifier = Modifier.fillMaxSize().background(palette.background),
-                    contentAlignment = Alignment.Center
-                ) {
-                    ErrorState(
-                        error = state.error,
-                        onRetry = onRetry
-                    )
+            when (overlay) {
+                RadarOverlay.LOADING -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(palette.background),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        LoadingState(message = "Radar görüntüleri yükleniyor")
+                    }
                 }
+                RadarOverlay.MAP_ERROR -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(palette.background),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ErrorState(
+                            error = mapError ?: WeatherError.MapLoad,
+                            onRetry = retryMapAndData,
+                            title = RadarUiPolicy.mapErrorTitle(mapError)
+                        )
+                    }
+                }
+                RadarOverlay.API_ERROR -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(palette.background),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ErrorState(
+                            error = state.error ?: WeatherError.Network,
+                            onRetry = onRetry,
+                            title = "Radar yüklenemedi"
+                        )
+                    }
+                }
+                RadarOverlay.EMPTY -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(palette.background),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        EmptyState(
+                            title = "Radar karesi bulunamadı",
+                            message = "RainViewer şu an yağış karesi döndürmüyor.",
+                            actionText = "Tekrar dene",
+                            onAction = onRetry
+                        )
+                    }
+                }
+                RadarOverlay.NONE -> Unit
             }
 
-            if (state.frames.isEmpty() && !state.isLoading && state.error == null && state.loadedOnce) {
-                Box(
-                    modifier = Modifier.fillMaxSize().background(palette.background),
-                    contentAlignment = Alignment.Center
-                ) {
-                    EmptyState(
-                        title = "Radar karesi bulunamadı",
-                        message = "RainViewer şu an yağış karesi döndürmüyor.",
-                        actionText = "Tekrar dene",
-                        onAction = onRetry
-                    )
-                }
-            }
-
-            if (state.frames.isNotEmpty()) {
+            if (state.frames.isNotEmpty() && overlay != RadarOverlay.MAP_ERROR) {
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -280,131 +325,204 @@ private fun RadarMap(
     city: SavedCity?,
     tileSource: RadarTileSource,
     darkTheme: Boolean,
+    onError: (WeatherError?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val palette = LocalRasitPalette.current
     val layers = remember { RadarStyleLayers() }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val disposed = remember { AtomicBoolean(false) }
+    val destroyed = remember { AtomicBoolean(false) }
+    val currentOnError = rememberUpdatedState(onError)
+
+    val mapResult = remember { MapLibreBootstrap.createMapView(context) }
+    val mapView = mapResult.getOrNull()
+    if (mapView == null) {
+        LaunchedEffect(Unit) {
+            currentOnError.value(WeatherError.MapInit)
+        }
+        Box(modifier = modifier.background(palette.background))
+        return
+    }
+
+    val report: (WeatherError?) -> Unit = remember {
+        { error ->
+            mainHandler.post {
+                if (!disposed.get()) currentOnError.value(error)
+            }
+        }
+    }
+
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var style by remember { mutableStateOf<Style?>(null) }
-    val mapView = remember {
-        MapView(context).apply { onCreate(null) }
+    var styleReady by remember { mutableStateOf(false) }
+
+    fun destroyOnce() {
+        if (!mapView.isDestroyed && destroyed.compareAndSet(false, true)) {
+            runCatching { mapView.onDestroy() }
+        }
     }
 
     DisposableEffect(lifecycleOwner, mapView) {
         var started = false
         var resumed = false
+        val failListener = MapView.OnDidFailLoadingMapListener {
+            if (!disposed.get() && !styleReady) {
+                report(WeatherError.MapLoad)
+            }
+        }
+        runCatching { mapView.addOnDidFailLoadingMapListener(failListener) }
+
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> if (!started) {
-                    mapView.onStart()
-                    started = true
+                    if (runCatching { mapView.onStart() }.isSuccess) started = true
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     if (!started) {
-                        mapView.onStart()
-                        started = true
+                        if (runCatching { mapView.onStart() }.isSuccess) started = true
                     }
                     if (!resumed) {
-                        mapView.onResume()
-                        resumed = true
+                        if (runCatching { mapView.onResume() }.isSuccess) resumed = true
                     }
                 }
                 Lifecycle.Event.ON_PAUSE -> if (resumed) {
-                    mapView.onPause()
+                    runCatching { mapView.onPause() }
                     resumed = false
                 }
                 Lifecycle.Event.ON_STOP -> if (started) {
-                    mapView.onStop()
+                    runCatching { mapView.onStop() }
                     started = false
                 }
                 Lifecycle.Event.ON_DESTROY -> {
+                    disposed.set(true)
                     if (resumed) {
-                        mapView.onPause()
+                        runCatching { mapView.onPause() }
                         resumed = false
                     }
                     if (started) {
-                        mapView.onStop()
+                        runCatching { mapView.onStop() }
                         started = false
                     }
-                    if (!mapView.isDestroyed) mapView.onDestroy()
+                    destroyOnce()
                 }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        val state = lifecycleOwner.lifecycle.currentState
-        if (state.isAtLeast(Lifecycle.State.STARTED)) {
-            mapView.onStart()
-            started = true
-            if (state.isAtLeast(Lifecycle.State.RESUMED)) {
-                mapView.onResume()
-                resumed = true
+        val lifecycleState = lifecycleOwner.lifecycle.currentState
+        if (lifecycleState.isAtLeast(Lifecycle.State.STARTED)) {
+            if (runCatching { mapView.onStart() }.isSuccess) started = true
+            if (lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) {
+                if (runCatching { mapView.onResume() }.isSuccess) resumed = true
             }
         }
         onDispose {
+            disposed.set(true)
             lifecycleOwner.lifecycle.removeObserver(observer)
-            if (resumed) mapView.onPause()
-            if (started) mapView.onStop()
-            if (!mapView.isDestroyed) mapView.onDestroy()
+            runCatching { mapView.removeOnDidFailLoadingMapListener(failListener) }
+            if (resumed) runCatching { mapView.onPause() }
+            if (started) runCatching { mapView.onStop() }
+            // Görünüm hiyerarşisinden çıkarıldıktan sonra yok etmek için ana döngüye bırak.
+            mainHandler.post { destroyOnce() }
         }
     }
 
     LaunchedEffect(mapView) {
-        mapView.getMapAsync { readyMap ->
-            if (mapView.isDestroyed) return@getMapAsync
-            readyMap.setMinZoomPreference(2.0)
-            readyMap.setMaxZoomPreference(tileSource.maxZoom.toDouble())
-            readyMap.uiSettings.apply {
-                setAttributionEnabled(true)
-                setLogoEnabled(false)
-                setCompassEnabled(false)
-                setRotateGesturesEnabled(false)
-                setTiltGesturesEnabled(false)
+        val result = runCatching {
+            mapView.getMapAsync { readyMap ->
+                mainHandler.post {
+                    if (disposed.get() || mapView.isDestroyed) return@post
+                    map = readyMap
+                    runCatching {
+                        readyMap.setMinZoomPreference(2.0)
+                        readyMap.setMaxZoomPreference(tileSource.maxZoom.toDouble())
+                        readyMap.uiSettings.apply {
+                            setAttributionEnabled(true)
+                            setLogoEnabled(false)
+                            setCompassEnabled(false)
+                            setRotateGesturesEnabled(false)
+                            setTiltGesturesEnabled(false)
+                        }
+                    }.onFailure { report(WeatherError.MapLoad) }
+                }
             }
-            map = readyMap
+        }
+        if (result.isFailure) {
+            report(WeatherError.MapInit)
+            return@LaunchedEffect
+        }
+        delay(MAP_READY_TIMEOUT_MS)
+        if (map == null && !disposed.get() && !mapView.isDestroyed) {
+            report(WeatherError.MapInit)
         }
     }
 
-    LaunchedEffect(map, darkTheme) {
-        val readyMap = map ?: return@LaunchedEffect
+    val readyMap = map
+    LaunchedEffect(readyMap, darkTheme) {
+        val mapInstance = readyMap ?: return@LaunchedEffect
+        if (disposed.get()) return@LaunchedEffect
         style = null
+        styleReady = false
         val styleUrl = if (darkTheme) {
             RainViewerRadarSource.DARK_STYLE_URL
         } else {
             RainViewerRadarSource.PUBLIC_STYLE_URL
         }
-        readyMap.setStyle(Style.Builder().fromUri(styleUrl)) { loadedStyle ->
-            if (!mapView.isDestroyed) {
-                style = loadedStyle
+        val result = runCatching {
+            mapInstance.setStyle(Style.Builder().fromUri(styleUrl)) { loadedStyle ->
+                mainHandler.post {
+                    if (!disposed.get()) {
+                        style = loadedStyle
+                        styleReady = true
+                        report(null)
+                    }
+                }
             }
+        }
+        if (result.isFailure) {
+            report(WeatherError.MapLoad)
+            return@LaunchedEffect
+        }
+        delay(STYLE_LOAD_TIMEOUT_MS)
+        if (!styleReady && !disposed.get()) {
+            report(WeatherError.MapLoad)
+        }
+    }
+
+    val loadedStyle = style
+    LaunchedEffect(loadedStyle, frames, selectedIndex, tileSource) {
+        val activeStyle = loadedStyle ?: return@LaunchedEffect
+        val result = runCatching {
+            if (frames.isEmpty()) {
+                layers.clear(activeStyle)
+            } else if (layers.isAttached(activeStyle, frames)) {
+                layers.select(activeStyle, selectedIndex)
+            } else {
+                layers.attach(activeStyle, frames, selectedIndex, tileSource)
+            }
+        }
+        if (result.isFailure) {
+            report(WeatherError.MapLoad)
         }
     }
 
     val targetLat = city?.latitude ?: 39.0
     val targetLon = city?.longitude ?: 35.0
-    LaunchedEffect(map, city?.id, targetLat, targetLon) {
-        val readyMap = map ?: return@LaunchedEffect
+    LaunchedEffect(readyMap, city?.id, targetLat, targetLon) {
+        val mapInstance = readyMap ?: return@LaunchedEffect
+        if (disposed.get()) return@LaunchedEffect
         val zoom = if (city == null) 5.0 else 6.0
-        readyMap.cameraPosition = CameraPosition.Builder()
-            .target(LatLng(targetLat, targetLon))
-            .zoom(zoom)
-            .tilt(0.0)
-            .bearing(0.0)
-            .build()
-    }
-
-    LaunchedEffect(style, frames, selectedIndex, tileSource) {
-        val loadedStyle = style ?: return@LaunchedEffect
-        if (frames.isEmpty()) {
-            layers.clear(loadedStyle)
-            return@LaunchedEffect
-        }
-        if (layers.isAttached(loadedStyle, frames)) {
-            layers.select(loadedStyle, selectedIndex)
-        } else {
-            layers.attach(loadedStyle, frames, selectedIndex, tileSource)
-        }
+        runCatching {
+            mapInstance.cameraPosition = CameraPosition.Builder()
+                .target(LatLng(targetLat, targetLon))
+                .zoom(zoom)
+                .tilt(0.0)
+                .bearing(0.0)
+                .build()
+        }.onFailure { report(WeatherError.MapLoad) }
     }
 
     AndroidView(
@@ -434,6 +552,8 @@ private class RadarStyleLayers {
         } else {
             attachedIds = emptyList()
         }
+        attachedStyle = style
+        attachedIds = idsOf(frames)
         frames.forEachIndexed { index, frame ->
             val tileSet = TileSet("rasit-radar-tiles-$index", tileSource.tileUrlTemplate(frame)).apply {
                 attribution = tileSource.attribution
@@ -450,8 +570,6 @@ private class RadarStyleLayers {
             )
             style.addLayer(layer)
         }
-        attachedStyle = style
-        attachedIds = idsOf(frames)
     }
 
     fun select(style: Style, selectedIndex: Int) {

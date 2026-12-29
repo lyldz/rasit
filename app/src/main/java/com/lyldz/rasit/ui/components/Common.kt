@@ -170,7 +170,8 @@ fun ErrorState(
     error: WeatherError?,
     onRetry: () -> Unit,
     onOpenSettings: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    title: String = "Hava durumu alınamadı"
 ) {
     val palette = LocalRasitPalette.current
     val message = error?.message ?: "Veri alınamadı."
@@ -183,7 +184,7 @@ fun ErrorState(
         verticalArrangement = Arrangement.Center
     ) {
         Text(
-            text = "Hava durumu alınamadı",
+            text = title,
             style = MaterialTheme.typography.titleLarge,
             color = palette.text,
             textAlign = TextAlign.Center

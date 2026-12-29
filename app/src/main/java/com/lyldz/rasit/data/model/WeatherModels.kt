@@ -17,6 +17,14 @@ sealed class WeatherError(val message: String) {
         "Sunucu adresi geçersiz. Ayarlar'dan kontrol edin."
     )
 
+    data object MapInit : WeatherError(
+        "Harita başlatılamadı. Tekrar deneyin; sorun sürerse uygulamayı yeniden başlatın."
+    )
+
+    data object MapLoad : WeatherError(
+        "Harita yüklenemedi. İnternet bağlantınızı kontrol edip tekrar deneyin."
+    )
+
     data object Location : WeatherError(
         "Konum alınamadı. Şehri listeden seçebilirsiniz."
     )
