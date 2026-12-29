@@ -535,7 +535,12 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
                     DownloadResult.NetworkError ->
                         UpdateUiState.Failed("Ağ hatası: güncelleme indirilemedi. İnternet bağlantınızı kontrol edip tekrar deneyin.", info)
                     DownloadResult.IncompatibleApk ->
-                        UpdateUiState.Failed("İndirilen APK bu uygulamayla uyumlu değil (paket adı, sürüm veya imza farklı).", info)
+                        UpdateUiState.Failed(
+                            "İndirilen APK bu uygulamayla uyumlu değil (paket adı, sürüm veya imza farklı). " +
+                                "v0.1.0/v0.1.1 debug imzalı sürümden geçerken uygulamayı bir kez kaldırıp " +
+                                "https://github.com/lyldz/rasit/releases adresindeki yeni sürümü kurun.",
+                            info
+                        )
                     DownloadResult.Failed ->
                         UpdateUiState.Failed("Güncelleme indirilemedi. Lütfen tekrar deneyin.", info)
                     is DownloadResult.Ok ->

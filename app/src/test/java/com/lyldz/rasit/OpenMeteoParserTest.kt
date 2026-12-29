@@ -260,10 +260,10 @@ class OpenMeteoParserTest {
 
     @Test
     fun dataSource_buildsUrlsForDefaultOpenMeteoAndCustomModel() {
-        val own = Settings()
-        val source = OpenMeteoWeatherDataSource(own)
-        val forecastUrl = source.buildForecastUrl(41.0082, 28.9784)
-        assertTrue(forecastUrl.startsWith("https://vds8.tail2f7d7.ts.net:8445/v1/forecast?"))
+        val defaults = Settings()
+        val defaultSource = OpenMeteoWeatherDataSource(defaults)
+        val forecastUrl = defaultSource.buildForecastUrl(41.0082, 28.9784)
+        assertTrue(forecastUrl.startsWith("https://api.open-meteo.com/v1/forecast?"))
         assertTrue(forecastUrl.contains("latitude=41.0082"))
         assertTrue(forecastUrl.contains("longitude=28.9784"))
         assertTrue(forecastUrl.contains("models=best_match"))
@@ -271,10 +271,15 @@ class OpenMeteoParserTest {
         assertTrue(forecastUrl.contains("hourly=temperature_2m"))
         assertTrue(forecastUrl.contains("daily=weather_code"))
         assertTrue(forecastUrl.contains("forecast_days=10"))
-        val airUrl = source.buildAirQualityUrl(41.0082, 28.9784)
-        assertTrue(airUrl.startsWith("https://vds8.tail2f7d7.ts.net:8445/v1/air-quality?"))
+        val airUrl = defaultSource.buildAirQualityUrl(41.0082, 28.9784)
+        assertTrue(airUrl.startsWith("https://air-quality-api.open-meteo.com/v1/air-quality?"))
         assertTrue(airUrl.contains("european_aqi"))
         assertTrue(airUrl.contains("ragweed_pollen"))
+
+        val own = Settings(serverPreset = ServerPreset.OWN)
+        val ownSource = OpenMeteoWeatherDataSource(own)
+        assertTrue(ownSource.buildForecastUrl(41.0082, 28.9784).startsWith("https://vds8.tail2f7d7.ts.net:8445/v1/forecast?"))
+        assertTrue(ownSource.buildAirQualityUrl(41.0082, 28.9784).startsWith("https://vds8.tail2f7d7.ts.net:8445/v1/air-quality?"))
 
         val publicEcmwf = Settings(
             serverPreset = ServerPreset.OPEN_METEO,

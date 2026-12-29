@@ -7,13 +7,17 @@ Sade, reklamsız, Türkçe hava durumu uygulaması (`com.lyldz.rasit`).
 - **Tema:** Arduaz & Taş (açık `#F5F4EF` / vurgu `#285875`; saf OLED koyu `#000000` / vurgu `#6BA4C8`)
 - **Logo:** C — Sakin Ufuk (vektör uyarlanabilir ve tek renk temalı simge)
 - **Veri Kaynağı:** Open-Meteo (ECMWF / ICON, hava kalitesi & polen — değiştirilebilir `WeatherDataSource` arayüzüyle)
+- **Veri Sunucusu:** Varsayılan olarak Open-Meteo genel API'si (`api.open-meteo.com`); Tailnet üzerindeki kendi sunucunuz Ayarlar'da isteğe bağlı **Kendi Sunucu** seçeneğidir
 - **Yağış Radarı:** MapLibre + RainViewer (son 2 saat, Zoom 7, Universal Blue; değiştirilebilir `RadarTileSource`)
 - **Şehir Arama:** Uygulama içi gömülü Türkiye 81 il + önemli ilçeler (`assets/tr_cities.json`) + yabancı şehirler için harici Open-Meteo Geocoding
 - **Widget & Bildirim:** Glance widget (küçük + orta), saatte 1 WorkManager yenileme, yağmur/şiddetli hava bildirimi
 - **Canlı Bildirim:** İsteğe bağlı, Android 16+ Canlı Güncellemeler (`Notification.ProgressStyle`, `requestPromotedOngoing`, `shortCriticalText`) ve HyperOS 3 HyperIsland uyumlu sürekli hava durumu bildirimi
 - **Uygulama İçi Güncelleyici:** GitHub Releases (`lyldz/rasit`) üzerinden sürüm denetimi, SHA-256 (varsa) + imza doğrulamalı indirme, ilerleme/iptal ve FileProvider kurulum akışı
 
-> Proje notları ve mimari kararlar: `/root/proje-hafiza/rasit.md`
+## İndirme / Kurulum
+
+- Güncel sürümü [GitHub Releases](https://github.com/lyldz/rasit/releases/latest) sayfasından indirebilirsiniz (`app-release.apk` ve `app-release.apk.sha256`).
+- **Sürüm geçişi notu:** `v0.1.0` ve `v0.1.1` debug imzalı sürümlerden normal imzalı sürüme (`v0.1.2` ve sonrası) geçerken imza farkı nedeniyle uygulamayı **bir kez kaldırıp** yeni APK'yı yeniden kurmanız gerekir. Sonraki güncellemeler uygulama içi güncelleyiciyle yapılabilir.
 
 ## Derleme ve Test
 
@@ -27,6 +31,7 @@ Ortamda JDK 17+ (JDK 21) ve Android SDK (`ANDROID_HOME`) gerekir. Proje Gradle 9
 - **SDK sürümleri:** `compileSdk` = API 37.1 (`release(37) { minorApiLevel = 1 }`), `targetSdk` = 37, `minSdk` = 31.
   Android 17 platformu SDK deposunda `platforms;android-37` adıyla yer almaz; `platforms;android-37.0`, `37.1` ve `37.2` olarak dağıtılır. Bu nedenle derleme, kurulu olan `platforms;android-37.1` üzerinden yapılır.
 - **Release:** `isMinifyEnabled = true`, `isShrinkResources = true` (R8). Yerel derlemede imzalama anahtarı yoksa çıktı imzasız APK'dır. İmzalama için `KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` ortam değişkenleri kullanılabilir.
+- **İmzalı release akışı:** `v*` etiketi push edildiğinde `.github/workflows/release.yml` çalışır; JDK 21 ve Android 37.1 SDK ile `assembleRelease` derler, `apksigner` (sertifika DN + SHA-256) ve `aapt2` (paket adı, `versionName`, `versionCode`, debuggable değil) doğrulaması yapar, `app-release.apk` + `app-release.apk.sha256` dosyalarını normal (ön sürüm olmayan) GitHub Release olarak yayınlar. Gerekli GitHub Secrets: `KEYSTORE_B64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
 
 ## Mimari (özet)
 
