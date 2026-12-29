@@ -10,6 +10,7 @@ import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
 
 /**
  * Open-Meteo `/v1/forecast`, `/v1/air-quality` ve RainViewer yanıtlarını
@@ -214,6 +215,22 @@ object ForecastSelector {
 object RainViewerParser {
     private const val TWO_HOURS_SECONDS = 2L * 60 * 60
     private const val WINDOW_TOLERANCE_SECONDS = 15L * 60
+    private const val DEFAULT_HOST = "https://tilecache.rainviewer.com"
+    private val ALLOWED_HOSTS = setOf("tilecache.rainviewer.com")
+    private val RADAR_PATH = Regex("^/v2/radar/[A-Za-z0-9_-]+$")
+
+    private fun normalizeHost(raw: String): String? = runCatching {
+        val uri = URI(raw.trim().trimEnd('/'))
+        val schemeOk = uri.scheme.equals("https", ignoreCase = true)
+        val host = uri.host?.lowercase()
+        val hostOk = host in ALLOWED_HOSTS
+        val portOk = uri.port == -1 || uri.port == 443
+        val clean = uri.rawUserInfo == null &&
+            uri.rawQuery == null &&
+            uri.rawFragment == null &&
+            (uri.rawPath.isNullOrEmpty() || uri.rawPath == "/")
+        if (schemeOk && hostOk && portOk && clean) "https://$host" else null
+    }.getOrNull()
 
     fun parse(
         json: String,
@@ -227,7 +244,9 @@ object RainViewerParser {
         } catch (_: Exception) {
             throw WeatherException(WeatherError.Parse)
         }
-        val host = root.optString("host", "").ifBlank { "https://tilecache.rainviewer.com" }.trimEnd('/')
+        val rawHost = root.optString("host", "").trim()
+        val host = if (rawHost.isBlank()) DEFAULT_HOST
+        else normalizeHost(rawHost) ?: throw WeatherException(WeatherError.Parse)
         val generated = root.optLong("generated", 0L)
         val past = root.optJSONObject("radar")?.optJSONArray("past") ?: return emptyList()
         val frames = ArrayList<RadarFrame>(past.length())
@@ -235,7 +254,7 @@ object RainViewerParser {
             val item = past.optJSONObject(i) ?: continue
             val time = item.optLong("time", 0L)
             val path = item.optString("path", "")
-            if (time <= 0L || path.isBlank()) continue
+            if (time <= 0L || !RADAR_PATH.matches(path)) continue
             if (generated > 0L && generated - time > TWO_HOURS_SECONDS + WINDOW_TOLERANCE_SECONDS) continue
             frames.add(
                 RadarFrame(

@@ -21,7 +21,7 @@ class LiveWeatherFormatTest {
 
     private fun hour(
         index: Int,
-        prob: Int = 0,
+        prob: Int? = 0,
         mm: Double = 0.0,
         code: Int? = 2
     ): HourlyPoint {
@@ -83,12 +83,15 @@ class LiveWeatherFormatTest {
     )
 
     @Test
-    fun shortText_isShortAndReadable() {
+    fun shortText_isAtMostSevenCharactersAndTemperatureOnly() {
         assertEquals("14°", LiveWeatherFormat.shortText(14.0, TempUnit.CELSIUS))
-        assertEquals("14° · %70", LiveWeatherFormat.shortText(14.0, TempUnit.CELSIUS, 70))
-        assertEquals("57° · %70", LiveWeatherFormat.shortText(14.0, TempUnit.FAHRENHEIT, 70))
-        assertEquals("-3° · %40", LiveWeatherFormat.shortText(-3.4, TempUnit.CELSIUS, 40))
-        assertTrue(LiveWeatherFormat.shortText(14.0, TempUnit.CELSIUS, 70).length <= 9)
+        assertEquals("57°", LiveWeatherFormat.shortText(14.0, TempUnit.FAHRENHEIT))
+        assertEquals("-3°", LiveWeatherFormat.shortText(-3.4, TempUnit.CELSIUS))
+        for (temp in listOf(-30.0, -3.4, 0.0, 14.0, 41.7)) {
+            for (unit in TempUnit.values()) {
+                assertTrue(LiveWeatherFormat.shortText(temp, unit).length <= 7)
+            }
+        }
     }
 
     @Test
@@ -102,7 +105,8 @@ class LiveWeatherFormatTest {
             settings = Settings(rainThresholdPercent = 50)
         )
         assertEquals("İstanbul · Parçalı bulutlu · Yağış 15:00", content.title)
-        assertEquals("14° · %70", content.shortCriticalText)
+        assertEquals("14°", content.shortCriticalText)
+        assertTrue(content.shortCriticalText.length <= 7)
         assertEquals("15:00", content.rainClock)
         assertEquals(70, content.rainProbability)
         assertEquals(100, content.progressMax)
@@ -110,7 +114,7 @@ class LiveWeatherFormatTest {
         assertTrue(content.text.contains("Hissedilen 12°"))
         assertTrue(content.text.contains("En yüksek 18°"))
         assertTrue(content.text.contains("En düşük 8°"))
-        assertTrue(content.text.contains("Yağış %70"))
+        assertTrue(content.text.contains("Yağış 15:00 · %70"))
     }
 
     @Test
@@ -125,7 +129,7 @@ class LiveWeatherFormatTest {
         assertEquals("14°", content.shortCriticalText)
         assertNull(content.rainClock)
         assertNull(content.rainProbability)
-        assertFalse(content.text.contains("Yağış %"))
+        assertFalse(content.text.contains("Yağış "))
     }
 
     @Test
@@ -186,6 +190,35 @@ class LiveWeatherFormatTest {
     }
 
     @Test
+    fun build_nullProbability_usesMmAndWeatherCodeFallback() {
+        val mmFallback = (0 until 6).map { i ->
+            if (i == 2) hour(i, prob = null, mm = 0.8, code = 3) else hour(i)
+        }
+        val mmContent = LiveWeatherFormat.build(forecast(mmFallback), "İstanbul", Settings(rainThresholdPercent = 50))
+        assertEquals("İstanbul · Parçalı bulutlu · Yağış 14:00", mmContent.title)
+        assertEquals("14°", mmContent.shortCriticalText)
+        assertEquals(65, mmContent.rainProbability)
+        assertTrue(mmContent.text.contains("Yağış 14:00 · %65"))
+
+        val codeFallback = (0 until 6).map { i ->
+            if (i == 1) hour(i, prob = null, mm = 0.0, code = 61) else hour(i)
+        }
+        val codeContent = LiveWeatherFormat.build(forecast(codeFallback), "İstanbul", Settings(rainThresholdPercent = 50))
+        assertEquals("İstanbul · Parçalı bulutlu · Yağış 13:00", codeContent.title)
+        assertEquals(50, codeContent.rainProbability)
+
+        val dryFallback = (0 until 6).map { i ->
+            if (i == 1) hour(i, prob = null, mm = 0.0, code = 3) else hour(i)
+        }
+        val dryContent = LiveWeatherFormat.build(forecast(dryFallback), "İstanbul", Settings(rainThresholdPercent = 50))
+        assertNull(dryContent.rainClock)
+        assertEquals("İstanbul · Parçalı bulutlu · Yağış yok", dryContent.title)
+
+        val highThreshold = LiveWeatherFormat.build(forecast(mmFallback), "İstanbul", Settings(rainThresholdPercent = 80))
+        assertNull(highThreshold.rainClock)
+    }
+
+    @Test
     fun build_usesSelectedTemperatureUnit() {
         val hours = (0 until 6).map { i -> if (i == 1) hour(i, prob = 80, mm = 1.0, code = 61) else hour(i) }
         val content = LiveWeatherFormat.build(
@@ -194,7 +227,8 @@ class LiveWeatherFormatTest {
             settings = Settings(tempUnit = TempUnit.FAHRENHEIT, rainThresholdPercent = 50)
         )
         assertEquals("Ankara · Parçalı bulutlu · Yağış 13:00", content.title)
-        assertEquals("57° · %80", content.shortCriticalText)
+        assertEquals("57°", content.shortCriticalText)
         assertTrue(content.text.contains("Hissedilen 54°"))
+        assertTrue(content.text.contains("Yağış 13:00 · %80"))
     }
 }

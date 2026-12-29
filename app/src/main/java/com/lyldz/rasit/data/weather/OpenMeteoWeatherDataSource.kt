@@ -4,6 +4,8 @@ import com.lyldz.rasit.data.model.AirQuality
 import com.lyldz.rasit.data.model.Forecast
 import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.model.WeatherDataSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -25,15 +27,17 @@ class OpenMeteoWeatherDataSource(
         http = http
     )
 
-    override suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast {
-        val body = http.get(buildForecastUrl(latitude, longitude))
-        return OpenMeteoParser.parseForecast(body, now())
-    }
+    override suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast =
+        withContext(Dispatchers.IO) {
+            val body = http.get(buildForecastUrl(latitude, longitude))
+            OpenMeteoParser.parseForecast(body, now())
+        }
 
-    override suspend fun fetchAirQuality(latitude: Double, longitude: Double): AirQuality {
-        val body = http.get(buildAirQualityUrl(latitude, longitude))
-        return OpenMeteoParser.parseAirQuality(body)
-    }
+    override suspend fun fetchAirQuality(latitude: Double, longitude: Double): AirQuality =
+        withContext(Dispatchers.IO) {
+            val body = http.get(buildAirQualityUrl(latitude, longitude))
+            OpenMeteoParser.parseAirQuality(body)
+        }
 
     fun buildForecastUrl(latitude: Double, longitude: Double): String {
         val lat = String.format(Locale.ROOT, "%.4f", latitude)

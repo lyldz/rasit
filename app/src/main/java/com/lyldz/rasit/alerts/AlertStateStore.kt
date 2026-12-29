@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import com.lyldz.rasit.data.local.PrefKeys
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import java.io.IOException
@@ -16,6 +17,8 @@ class AlertStateStore(private val dataStore: DataStore<Preferences>) {
             dataStore.data.catch { error ->
                 if (error is IOException) emit(emptyPreferences()) else throw error
             }.first()
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             return AlertState()
         }

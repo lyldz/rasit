@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.lyldz.rasit.data.model.CachedWeather
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import java.io.IOException
@@ -23,6 +24,8 @@ class WeatherCacheStore(private val dataStore: DataStore<Preferences>) {
             dataStore.data.catch { error ->
                 if (error is IOException) emit(emptyPreferences()) else throw error
             }.first()
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             return null
         }

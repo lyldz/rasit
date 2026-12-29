@@ -328,4 +328,45 @@ class OpenMeteoParserTest {
             assertEquals(WeatherError.Parse, e.error)
         }
     }
+
+    @Test
+    fun rainViewerParser_rejectsUntrustedHostAndUnsafePaths() {
+        val generated = 1798522822L
+        val badHost = """
+            {"generated":$generated,"host":"https://evil.example","radar":{"past":[
+              {"time":${generated - 60},"path":"/v2/radar/abc"}
+            ]}}
+        """.trimIndent()
+        try {
+            RainViewerParser.parse(badHost)
+            fail("Güvenilmeyen host Parse hatası vermeliydi")
+        } catch (e: WeatherException) {
+            assertEquals(WeatherError.Parse, e.error)
+        }
+
+        val httpHost = """
+            {"generated":$generated,"host":"http://tilecache.rainviewer.com","radar":{"past":[
+              {"time":${generated - 60},"path":"/v2/radar/abc"}
+            ]}}
+        """.trimIndent()
+        try {
+            RainViewerParser.parse(httpHost)
+            fail("HTTP host Parse hatası vermeliydi")
+        } catch (e: WeatherException) {
+            assertEquals(WeatherError.Parse, e.error)
+        }
+
+        val paths = """
+            {"generated":$generated,"host":"https://tilecache.rainviewer.com","radar":{"past":[
+              {"time":${generated - 300},"path":"/v2/radar/good"},
+              {"time":${generated - 240},"path":"/v2/radar/../../evil"},
+              {"time":${generated - 180},"path":"/v2/radar/bad?x=1"},
+              {"time":${generated - 120},"path":"/other/path"},
+              {"time":${generated - 60},"path":"/v2/radar/also_good"}
+            ]}}
+        """.trimIndent()
+        val safeFrames = RainViewerParser.parse(paths)
+        assertEquals(listOf("/v2/radar/good", "/v2/radar/also_good"), safeFrames.map { it.path })
+        assertTrue(safeFrames.all { it.host == "https://tilecache.rainviewer.com" })
+    }
 }

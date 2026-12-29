@@ -64,8 +64,14 @@ data class Settings(
         ServerPreset.OPEN_METEO -> ServerDefaults.OPEN_METEO_AIR_URL
         ServerPreset.CUSTOM -> {
             val base = normalizeCustomServerUrl(customServerUrl)
-            if (base.contains(ServerDefaults.OPEN_METEO_HOST)) {
-                base.replace(ServerDefaults.OPEN_METEO_HOST, ServerDefaults.OPEN_METEO_AIR_HOST)
+            val uri = runCatching { URI(base) }.getOrNull()
+            if (uri?.host?.equals(ServerDefaults.OPEN_METEO_HOST, ignoreCase = true) == true) {
+                val path = uri.path?.trimEnd('/').orEmpty()
+                buildString {
+                    append("https://").append(ServerDefaults.OPEN_METEO_AIR_HOST)
+                    if (uri.port != -1) append(':').append(uri.port)
+                    append(path)
+                }
             } else {
                 base
             }
@@ -96,10 +102,14 @@ data class Settings(
             if (value.isEmpty()) return blankMessage
             return try {
                 val uri = URI(value)
-                if (uri.scheme != "https" || uri.host.isNullOrBlank()) {
-                    "Adres https:// ile başlamalıdır."
-                } else {
-                    null
+                when {
+                    !uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrBlank() ->
+                        "Adres https:// ile başlamalıdır."
+                    uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null ->
+                        "Adres kullanıcı bilgisi, sorgu veya parça içeremez."
+                    uri.port != -1 && uri.port !in 1..65535 ->
+                        "Geçerli bir port girin."
+                    else -> null
                 }
             } catch (_: Exception) {
                 "Geçerli bir adres girin."

@@ -4,6 +4,8 @@ import com.lyldz.rasit.data.model.RadarFrame
 import com.lyldz.rasit.data.model.RadarTileSource
 import com.lyldz.rasit.data.weather.HttpJsonClient
 import com.lyldz.rasit.data.weather.RainViewerParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * RainViewer kamu harita API'si üzerinden son 2 saatlik yağış karelerini sağlar.
@@ -23,9 +25,9 @@ class RainViewerRadarSource(
     override val attribution: String =
         "Yağış verisi: RainViewer (kişisel kullanım) · Harita: OpenFreeMap, OpenStreetMap"
 
-    override suspend fun fetchFrames(): List<RadarFrame> {
+    override suspend fun fetchFrames(): List<RadarFrame> = withContext(Dispatchers.IO) {
         val body = http.get(endpoint)
-        return RainViewerParser.parse(
+        RainViewerParser.parse(
             json = body,
             maxZoom = maxZoom,
             colorScheme = colorScheme,

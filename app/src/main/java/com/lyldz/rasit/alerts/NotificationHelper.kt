@@ -58,11 +58,10 @@ class NotificationHelper(private val context: Context) {
      * API 36+ cihazlarda Android Canlı Güncellemeler API'si, alt sürümlerde sessiz sürekli bildirim kullanılır.
      */
     fun showLiveWeather(forecast: Forecast, cityName: String, settings: Settings) {
-        if (!settings.liveNotificationEnabled) {
+        if (!settings.liveNotificationEnabled || !hasPermission() || !areNotificationsEnabled()) {
             cancelLiveWeather()
             return
         }
-        if (!hasPermission() || !areNotificationsEnabled()) return
         ensureChannel()
         val content = LiveWeatherFormat.build(forecast, cityName, settings)
         runCatching {

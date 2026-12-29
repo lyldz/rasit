@@ -47,8 +47,12 @@ object TimeFormat {
 
     /** Epoch milisaniyesini kaynak şehrin UTC ofsetine göre "HH:mm" yapar. */
     fun formatLocalClock(epochMillis: Long, utcOffsetSeconds: Int): String {
-        val offset = ZoneOffset.ofTotalSeconds(utcOffsetSeconds)
-        return Instant.ofEpochMilli(epochMillis).atOffset(offset).format(clock)
+        val offset = runCatching {
+            ZoneOffset.ofTotalSeconds(utcOffsetSeconds.coerceIn(-64800, 64800))
+        }.getOrDefault(ZoneOffset.UTC)
+        return runCatching {
+            Instant.ofEpochMilli(epochMillis).atOffset(offset).format(clock)
+        }.getOrDefault("—")
     }
 
     fun formatRadarClock(epochSeconds: Long, zone: ZoneId = ZoneId.systemDefault()): String =

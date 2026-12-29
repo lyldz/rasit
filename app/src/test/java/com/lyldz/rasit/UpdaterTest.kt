@@ -1,10 +1,18 @@
 package com.lyldz.rasit
 
+import com.lyldz.rasit.data.DownloadResult
+import com.lyldz.rasit.data.UpdateInfo
 import com.lyldz.rasit.data.Updater
 import com.lyldz.rasit.ui.components.formatUpdateProgress
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -17,7 +25,10 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.URL
 import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
 
 class UpdaterTest {
@@ -219,7 +230,9 @@ class UpdaterTest {
         server.start()
         try {
             val url = "http://127.0.0.1:${server.address.port}/releases"
-            val info = runBlocking { Updater.fetchLatest(url) }
+            val info = runBlocking {
+                Updater.fetchLatest(url, isAllowedUrl = { it.host == "127.0.0.1" })
+            }
             assertNotNull(info)
             assertEquals("v0.1.1", info!!.version)
             assertEquals("${baseV011}Rasit-v0.1.1-debug.apk", info.downloadUrl)
@@ -259,7 +272,7 @@ class UpdaterTest {
                 url = "http://127.0.0.1:$port/start",
                 timeout = 5000,
                 headers = mapOf("Accept" to "application/vnd.github+json"),
-                isAllowedRedirect = { it.host == "127.0.0.1" && it.port == port }
+                isAllowedUrl = { it.host == "127.0.0.1" && it.port == port }
             )
             try {
                 assertEquals(200, conn.responseCode)
@@ -280,7 +293,25 @@ class UpdaterTest {
     }
 
     @Test
-    fun open_rejectsUntrustedRedirectByDefault() {
+    fun open_rejectsUntrustedInitialUrlByDefault() {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.start()
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/start"
+            try {
+                val conn = Updater.open(url, 5000)
+                conn.disconnect()
+                fail("Untrusted URL IOException bekleniyordu")
+            } catch (e: IOException) {
+                assertEquals("Untrusted URL host", e.message)
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun open_rejectsUntrustedRedirectWhenInitialUrlAllowed() {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/start") { exchange ->
             exchange.responseHeaders.add("Location", "/final")
@@ -291,7 +322,7 @@ class UpdaterTest {
         try {
             val url = "http://127.0.0.1:${server.address.port}/start"
             try {
-                val conn = Updater.open(url, 5000)
+                val conn = Updater.open(url, 5000, isAllowedUrl = { it.path == "/start" })
                 conn.disconnect()
                 fail("Untrusted redirect IOException bekleniyordu")
             } catch (e: IOException) {
@@ -323,6 +354,216 @@ class UpdaterTest {
             }
         } finally {
             server.stop(0)
+        }
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    private fun localInfo(port: Int, shaPath: String?, size: Long = 16L) = UpdateInfo(
+        version = "v0.1.2",
+        downloadUrl = "http://127.0.0.1:$port/apk",
+        notes = "",
+        sizeBytes = size,
+        sha256Url = shaPath?.let { "http://127.0.0.1:$port$it" }
+    )
+
+    private fun localRedirect(port: Int): (URL) -> Boolean =
+        { url -> url.host == "127.0.0.1" && url.port == port }
+
+    @Test
+    fun downloadToDir_withSha256_verifiesCleansStaleAndReportsProgress() = runBlocking {
+        val apkBytes = "rasit-fake-apk-content".toByteArray()
+        val hash = sha256Hex(apkBytes)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/apk") { exchange ->
+            exchange.sendResponseHeaders(200, apkBytes.size.toLong())
+            exchange.responseBody.use { it.write(apkBytes) }
+        }
+        server.createContext("/sha") { exchange ->
+            val body = "$hash  Rasit-v0.1.2.apk\n".toByteArray(Charsets.UTF_8)
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        val dir = Files.createTempDirectory("rasit-dl-ok").toFile()
+        try {
+            val stale = File(dir, "stale.apk").apply {
+                writeText("old")
+                setLastModified(System.currentTimeMillis() - Updater.STALE_UPDATE_MS - 1000L)
+            }
+            val port = server.address.port
+            val progress = ArrayList<Pair<Long, Long>>()
+            val result = Updater.downloadToDir(
+                info = localInfo(port, "/sha", apkBytes.size.toLong()),
+                dir = dir,
+                onProgress = { done, total -> progress.add(done to total) },
+                verifyApk = { true },
+                urlValidator = { true },
+                redirectValidator = localRedirect(port)
+            )
+            assertTrue("Beklenen Ok, gelen $result", result is DownloadResult.Ok)
+            val file = (result as DownloadResult.Ok).file
+            assertTrue(file.exists())
+            assertArrayEquals(apkBytes, file.readBytes())
+            assertFalse(stale.exists())
+            assertTrue(progress.isNotEmpty())
+            assertEquals(apkBytes.size.toLong(), progress.last().first)
+            assertEquals(apkBytes.size.toLong(), progress.last().second)
+        } finally {
+            dir.deleteRecursively()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun downloadToDir_hashMismatchDeletesTempAndIsDistinctFromNetworkError() = runBlocking {
+        val apkBytes = "apk-bytes".toByteArray()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/apk") { exchange ->
+            exchange.sendResponseHeaders(200, apkBytes.size.toLong())
+            exchange.responseBody.use { it.write(apkBytes) }
+        }
+        server.createContext("/badsha") { exchange ->
+            val body = ("b".repeat(64) + "  Rasit.apk\n").toByteArray(Charsets.UTF_8)
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.createContext("/invalidsha") { exchange ->
+            val body = "not-a-sha".toByteArray(Charsets.UTF_8)
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.createContext("/sha404") { exchange ->
+            exchange.sendResponseHeaders(404, -1)
+            exchange.close()
+        }
+        server.createContext("/apk404") { exchange ->
+            exchange.sendResponseHeaders(404, -1)
+            exchange.close()
+        }
+        server.createContext("/goodsha") { exchange ->
+            val body = (sha256Hex(apkBytes) + "  Rasit.apk\n").toByteArray(Charsets.UTF_8)
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        val dir = Files.createTempDirectory("rasit-dl-mismatch").toFile()
+        try {
+            val port = server.address.port
+            suspend fun runDownload(info: UpdateInfo): DownloadResult = Updater.downloadToDir(
+                info = info,
+                dir = dir,
+                onProgress = { _, _ -> },
+                verifyApk = { true },
+                urlValidator = { true },
+                redirectValidator = localRedirect(port)
+            )
+            val baseInfo = localInfo(port, "/badsha", apkBytes.size.toLong())
+            assertEquals(DownloadResult.HashMismatch, runDownload(baseInfo))
+            assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".apk") })
+            assertEquals(DownloadResult.HashMismatch, runDownload(baseInfo.copy(sha256Url = "http://127.0.0.1:$port/invalidsha")))
+            assertEquals(DownloadResult.NetworkError, runDownload(baseInfo.copy(sha256Url = "http://127.0.0.1:$port/sha404")))
+            assertEquals(
+                DownloadResult.NetworkError,
+                runDownload(localInfo(port, "/goodsha", apkBytes.size.toLong()).copy(downloadUrl = "http://127.0.0.1:$port/apk404"))
+            )
+            assertEquals(DownloadResult.NetworkError, runDownload(baseInfo.copy(sha256Url = "http://127.0.0.1:$port/missing-file")))
+            assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".apk") })
+        } finally {
+            dir.deleteRecursively()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun downloadToDir_withoutSha_acceptsAndIncompatibleApkIsRejected() = runBlocking {
+        val apkBytes = "apk-bytes".toByteArray()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/apk") { exchange ->
+            exchange.sendResponseHeaders(200, apkBytes.size.toLong())
+            exchange.responseBody.use { it.write(apkBytes) }
+        }
+        server.start()
+        val dir = Files.createTempDirectory("rasit-dl-compat").toFile()
+        try {
+            val port = server.address.port
+            val ok = Updater.downloadToDir(
+                info = localInfo(port, shaPath = null, size = apkBytes.size.toLong()),
+                dir = dir,
+                onProgress = { _, _ -> },
+                verifyApk = { true },
+                urlValidator = { true },
+                redirectValidator = localRedirect(port)
+            )
+            assertTrue(ok is DownloadResult.Ok)
+            (ok as DownloadResult.Ok).file.delete()
+
+            val incompatible = Updater.downloadToDir(
+                info = localInfo(port, shaPath = null, size = apkBytes.size.toLong()),
+                dir = dir,
+                onProgress = { _, _ -> },
+                verifyApk = { false },
+                urlValidator = { true },
+                redirectValidator = localRedirect(port)
+            )
+            assertEquals(DownloadResult.IncompatibleApk, incompatible)
+            assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".apk") })
+        } finally {
+            dir.deleteRecursively()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun downloadToDir_cancellationDeletesPartialFileAndRethrows() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        val chunk = ByteArray(64 * 1024)
+        server.createContext("/slow") { exchange ->
+            exchange.sendResponseHeaders(200, 50_000_000L)
+            try {
+                exchange.responseBody.use { out ->
+                    while (true) {
+                        out.write(chunk)
+                        out.flush()
+                        Thread.sleep(10)
+                    }
+                }
+            } catch (_: IOException) {
+                // İstemci iptal edince bağlantı kapanır.
+            }
+        }
+        server.start()
+        val dir = Files.createTempDirectory("rasit-dl-cancel").toFile()
+        try {
+            val port = server.address.port
+            val info = UpdateInfo(
+                version = "v0.1.2",
+                downloadUrl = "http://127.0.0.1:$port/slow",
+                notes = "",
+                sizeBytes = 50_000_000L,
+                sha256Url = null
+            )
+            val started = CompletableDeferred<Unit>()
+            val job = launch(Dispatchers.Default) {
+                Updater.downloadToDir(
+                    info = info,
+                    dir = dir,
+                    onProgress = { done, _ -> if (done > 0L) started.complete(Unit) },
+                    verifyApk = { true },
+                    urlValidator = { true },
+                    redirectValidator = localRedirect(port)
+                )
+            }
+            withTimeout(10_000) { started.await() }
+            job.cancelAndJoin()
+            assertTrue(job.isCancelled)
+            assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".apk") })
+        } finally {
+            dir.deleteRecursively()
+            server.stop(0)
+            (server.executor as? ExecutorService)?.shutdownNow()
         }
     }
 }

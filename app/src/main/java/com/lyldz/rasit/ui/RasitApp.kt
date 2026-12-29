@@ -89,6 +89,7 @@ private fun AppScaffold(viewModel: RasitViewModel, settings: Settings) {
     val initialized by viewModel.initialized.collectAsStateWithLifecycle()
     val search by viewModel.search.collectAsStateWithLifecycle()
     val radar by viewModel.radar.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val locationBusy by viewModel.locationBusy.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
 
@@ -196,7 +197,12 @@ private fun AppScaffold(viewModel: RasitViewModel, settings: Settings) {
                             Tab.SETTINGS -> SettingsScreen(
                                 settings = settings,
                                 onUpdate = { viewModel.updateSettings(it) },
-                                onLiveRefresh = { viewModel.syncLiveNotification() }
+                                onLiveRefresh = { viewModel.syncLiveNotification() },
+                                updateState = updateState,
+                                onCheckUpdates = { viewModel.checkForUpdates() },
+                                onDownloadUpdate = { viewModel.startUpdateDownload(it) },
+                                onCancelUpdateDownload = { viewModel.cancelUpdateDownload() },
+                                onUpdateResume = { viewModel.onUpdateResume() }
                             )
                         }
                     }

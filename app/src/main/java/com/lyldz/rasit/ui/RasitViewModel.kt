@@ -5,16 +5,21 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.lyldz.rasit.BuildConfig
 import com.lyldz.rasit.RasitApplication
 import com.lyldz.rasit.data.cache.CacheFreshness
 import com.lyldz.rasit.data.cities.CitySearch
 import com.lyldz.rasit.data.cities.TurkeyCity
+import com.lyldz.rasit.data.DownloadResult
+import com.lyldz.rasit.data.UpdateInfo
+import com.lyldz.rasit.data.Updater
 import com.lyldz.rasit.data.model.CachedWeather
 import com.lyldz.rasit.data.model.RadarFrame
 import com.lyldz.rasit.data.model.SavedCity
 import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +59,7 @@ data class RadarState(
 
 class RasitViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val appContext: Application = application
     private val container = (application as RasitApplication).container
     private val settingsRepository = container.settingsRepository
     private val cityRepository = container.cityRepository
@@ -87,10 +93,15 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
     private val _initialized = MutableStateFlow(false)
     val initialized: StateFlow<Boolean> = _initialized.asStateFlow()
 
+    private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+    val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
+
     private var selectedCity: SavedCity? = null
     private var refreshJob: Job? = null
     private var searchJob: Job? = null
     private var radarJob: Job? = null
+    private var updateJob: Job? = null
+    private var updateAttempt = 0
     private var settingsInitialized = false
     private var lastSettings = Settings()
 
@@ -303,6 +314,8 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
                 _search.update {
                     it.copy(externalResults = filtered, externalLoading = false, externalError = null)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: WeatherException) {
                 if (_search.value.query == query) {
                     _search.update {
@@ -313,6 +326,8 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 if (_search.value.query == query) {
                     _search.update {
@@ -394,6 +409,8 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
                     error = null,
                     loadedOnce = true
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: WeatherException) {
                 _radar.update { it.copy(isLoading = false, error = e.error, loadedOnce = true) }
             } catch (_: Exception) {
@@ -427,6 +444,100 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pauseRadar() {
         _radar.update { it.copy(isPlaying = false) }
+    }
+
+    /** Güncellemeleri GitHub Releases üzerinden denetler; indirme durumundan bağımsız yaşam döngüsü ViewModel'dedir. */
+    fun checkForUpdates() {
+        if (_updateState.value is UpdateUiState.Checking || _updateState.value is UpdateUiState.Downloading) return
+        updateJob?.cancel()
+        val attempt = ++updateAttempt
+        _updateState.value = UpdateUiState.Checking
+        updateJob = viewModelScope.launch {
+            val info = Updater.fetchLatest()
+            if (updateAttempt == attempt) {
+                _updateState.value = when {
+                    info == null -> UpdateUiState.Failed(
+                        "Güncelleme bilgisi alınamadı. İnternet bağlantınızı kontrol edip tekrar deneyin."
+                    )
+                    Updater.isNewer(info.version, BuildConfig.VERSION_NAME) -> UpdateUiState.Available(info)
+                    else -> UpdateUiState.UpToDate
+                }
+            }
+        }
+    }
+
+    /**
+     * Güncellemeyi indirir ve kurulum ekranını açar. İndirme ViewModel kapsamında sürer;
+     * Ayarlar'dan çıkmak, sekmeyi değiştirmek veya kaydırmak indirmeyi iptal etmez.
+     * Yalnızca [cancelUpdateDownload] veya ViewModel'in temizlenmesi iptal eder.
+     */
+    fun startUpdateDownload(info: UpdateInfo) {
+        if (_updateState.value is UpdateUiState.Downloading) return
+        updateJob?.cancel()
+        val attempt = ++updateAttempt
+        _updateState.value = UpdateUiState.Downloading(info, 0L, info.sizeBytes)
+        updateJob = viewModelScope.launch {
+            try {
+                val result = Updater.download(appContext, info) { done, total ->
+                    _updateState.update { state ->
+                        if (updateAttempt == attempt && state is UpdateUiState.Downloading &&
+                            state.info.downloadUrl == info.downloadUrl
+                        ) {
+                            state.copy(downloadedBytes = done, totalBytes = total)
+                        } else {
+                            state
+                        }
+                    }
+                }
+                if (updateAttempt != attempt) return@launch
+                _updateState.value = when (result) {
+                    is DownloadResult.Ok -> {
+                        val launched = runCatching { Updater.install(appContext, result.file) }.isSuccess
+                        if (launched) {
+                            UpdateUiState.Installing(info)
+                        } else {
+                            UpdateUiState.Failed("Kurulum ekranı açılamadı.", info)
+                        }
+                    }
+                    DownloadResult.HashMismatch ->
+                        UpdateUiState.Failed("İndirilen dosyanın SHA-256 özeti uyuşmuyor. Güncelleme iptal edildi.", info)
+                    DownloadResult.NetworkError ->
+                        UpdateUiState.Failed("Ağ hatası: güncelleme indirilemedi. İnternet bağlantınızı kontrol edip tekrar deneyin.", info)
+                    DownloadResult.IncompatibleApk ->
+                        UpdateUiState.Failed("İndirilen APK bu uygulamayla uyumlu değil (paket adı, sürüm veya imza farklı).", info)
+                    DownloadResult.Failed ->
+                        UpdateUiState.Failed("Güncelleme indirilemedi. Lütfen tekrar deneyin.", info)
+                }
+            } catch (e: CancellationException) {
+                if (updateAttempt == attempt) {
+                    _updateState.update { state ->
+                        if (state is UpdateUiState.Downloading) UpdateUiState.Available(state.info) else state
+                    }
+                }
+                throw e
+            } finally {
+                if (updateAttempt == attempt) updateJob = null
+            }
+        }
+    }
+
+    /** Yalnızca açık "İndirmeyi iptal et" eylemi indirmeyi durdurur. */
+    fun cancelUpdateDownload() {
+        val current = _updateState.value
+        if (current is UpdateUiState.Downloading) {
+            updateAttempt++
+            updateJob?.cancel()
+            updateJob = null
+            _updateState.value = UpdateUiState.Available(current.info)
+        }
+    }
+
+    /** Kurulum ekranından/izin ayarlarından dönüşte tekrar denemeye izin verir. */
+    fun onUpdateResume() {
+        val current = _updateState.value
+        if (current is UpdateUiState.Installing) {
+            _updateState.value = UpdateUiState.Available(current.info)
+        }
     }
 
     companion object {

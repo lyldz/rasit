@@ -12,6 +12,7 @@ import androidx.work.WorkerParameters
 import com.lyldz.rasit.RasitApplication
 import com.lyldz.rasit.alerts.WeatherAlertEvaluator
 import com.lyldz.rasit.data.model.Forecast
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
@@ -28,6 +29,7 @@ class WeatherRefreshWorker(
         val app = applicationContext as? RasitApplication ?: return Result.success()
         val container = app.container
         return try {
+            var hadError = false
             container.notificationHelper.ensureChannel()
             val settings = container.settingsRepository.settings.first()
             val cities = container.cityRepository.cities.first()
@@ -36,6 +38,7 @@ class WeatherRefreshWorker(
             var refreshedForecast: Forecast? = null
             if (city != null) {
                 val outcome = container.weatherRepository.refresh(city, settings)
+                if (outcome.error != null) hadError = true
                 val cached = outcome.cached
                 if (outcome.error == null && cached != null) {
                     refreshedForecast = cached.forecast
@@ -64,9 +67,11 @@ class WeatherRefreshWorker(
                 container.notificationHelper.cancelLiveWeather()
             }
             container.widgetUpdater.updateAll()
-            Result.success()
+            if (hadError) Result.retry() else Result.success()
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
-            Result.success()
+            Result.retry()
         }
     }
 }

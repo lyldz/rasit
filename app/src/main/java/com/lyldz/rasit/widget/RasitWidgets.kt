@@ -32,6 +32,7 @@ import androidx.glance.text.TextStyle
 import com.lyldz.rasit.MainActivity
 import com.lyldz.rasit.util.TimeFormat
 import com.lyldz.rasit.util.Units
+import kotlinx.coroutines.CancellationException
 
 /** Arduaz & Taş paleti (Glance renk sağlayıcıları). */
 private object WidgetPalette {
@@ -197,7 +198,14 @@ class RasitMediumWidgetReceiver : GlanceAppWidgetReceiver() {
 
 class WidgetUpdater(private val context: Context) {
     suspend fun updateAll() {
-        runCatching { RasitSmallWidget().updateAll(context) }
-        runCatching { RasitMediumWidget().updateAll(context) }
+        for (widget in listOf(RasitSmallWidget(), RasitMediumWidget())) {
+            try {
+                widget.updateAll(context)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Widget güncellenemediyse uygulama akışını bozma.
+            }
+        }
     }
 }

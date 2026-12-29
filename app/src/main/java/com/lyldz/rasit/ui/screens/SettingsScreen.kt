@@ -62,6 +62,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.lyldz.rasit.BuildConfig
 import com.lyldz.rasit.alerts.LiveWeatherNotification
+import com.lyldz.rasit.data.UpdateInfo
 import com.lyldz.rasit.data.model.ForecastModel
 import com.lyldz.rasit.data.model.ServerDefaults
 import com.lyldz.rasit.data.model.ServerPreset
@@ -76,6 +77,7 @@ import com.lyldz.rasit.ui.components.PrimaryButton
 import com.lyldz.rasit.ui.components.SecondaryButton
 import com.lyldz.rasit.ui.components.SectionTitle
 import com.lyldz.rasit.ui.components.UpdateSection
+import com.lyldz.rasit.ui.UpdateUiState
 import com.lyldz.rasit.ui.theme.LocalRasitPalette
 import com.lyldz.rasit.ui.theme.tnum
 import kotlin.math.roundToInt
@@ -84,7 +86,12 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     settings: Settings,
     onUpdate: ((Settings) -> Settings) -> Unit,
-    onLiveRefresh: () -> Unit = {}
+    onLiveRefresh: () -> Unit = {},
+    updateState: UpdateUiState = UpdateUiState.Idle,
+    onCheckUpdates: () -> Unit = {},
+    onDownloadUpdate: (UpdateInfo) -> Unit = {},
+    onCancelUpdateDownload: () -> Unit = {},
+    onUpdateResume: () -> Unit = {}
 ) {
     val palette = LocalRasitPalette.current
     val context = LocalContext.current
@@ -530,7 +537,14 @@ fun SettingsScreen(
             }
 
             item(key = "updates") {
-                UpdateSection(currentVersion = BuildConfig.VERSION_NAME)
+                UpdateSection(
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    state = updateState,
+                    onCheck = onCheckUpdates,
+                    onDownload = onDownloadUpdate,
+                    onCancelDownload = onCancelUpdateDownload,
+                    onResume = onUpdateResume
+                )
             }
 
             item(key = "about") {
@@ -769,16 +783,29 @@ private fun NotificationPermissionRow(
 }
 
 private fun openAppNotificationSettings(context: Context) {
-    val notificationIntent = Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
-        putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val candidates = ArrayList<Intent>()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+        candidates.add(
+            Intent(AndroidSettings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).apply {
+                putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
     }
-    val fallback = Intent(
-        AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS,
-        Uri.parse("package:${context.packageName}")
-    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    if (!runCatching { context.startActivity(notificationIntent) }.isSuccess) {
-        runCatching { context.startActivity(fallback) }
+    candidates.add(
+        Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    )
+    candidates.add(
+        Intent(
+            AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    )
+    for (intent in candidates) {
+        if (runCatching { context.startActivity(intent) }.isSuccess) return
     }
 }
 

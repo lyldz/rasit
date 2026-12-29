@@ -67,6 +67,7 @@ import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.sources.RasterSource
 import org.maplibre.android.style.sources.TileSet
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 private const val STYLE_LOAD_TIMEOUT_MS = 15_000L
@@ -332,6 +333,7 @@ private fun RadarMap(
     val lifecycleOwner = LocalLifecycleOwner.current
     val palette = LocalRasitPalette.current
     val layers = remember { RadarStyleLayers() }
+    val styleRequest = remember { AtomicLong(0L) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val disposed = remember { AtomicBoolean(false) }
     val destroyed = remember { AtomicBoolean(false) }
@@ -420,6 +422,7 @@ private fun RadarMap(
             }
         }
         onDispose {
+            styleRequest.incrementAndGet()
             disposed.set(true)
             lifecycleOwner.lifecycle.removeObserver(observer)
             runCatching { mapView.removeOnDidFailLoadingMapListener(failListener) }
@@ -464,6 +467,7 @@ private fun RadarMap(
     LaunchedEffect(readyMap, darkTheme) {
         val mapInstance = readyMap ?: return@LaunchedEffect
         if (disposed.get()) return@LaunchedEffect
+        val requestId = styleRequest.incrementAndGet()
         style = null
         styleReady = false
         val styleUrl = if (darkTheme) {
@@ -474,7 +478,8 @@ private fun RadarMap(
         val result = runCatching {
             mapInstance.setStyle(Style.Builder().fromUri(styleUrl)) { loadedStyle ->
                 mainHandler.post {
-                    if (!disposed.get()) {
+                    // Hızlı tema/servis değişiminde eski OnStyleLoaded callback'i yeni stili ezmesin.
+                    if (!disposed.get() && styleRequest.get() == requestId) {
                         style = loadedStyle
                         styleReady = true
                         report(null)
@@ -483,11 +488,11 @@ private fun RadarMap(
             }
         }
         if (result.isFailure) {
-            report(WeatherError.MapLoad)
+            if (styleRequest.get() == requestId) report(WeatherError.MapLoad)
             return@LaunchedEffect
         }
         delay(STYLE_LOAD_TIMEOUT_MS)
-        if (!styleReady && !disposed.get()) {
+        if (!styleReady && !disposed.get() && styleRequest.get() == requestId) {
             report(WeatherError.MapLoad)
         }
     }

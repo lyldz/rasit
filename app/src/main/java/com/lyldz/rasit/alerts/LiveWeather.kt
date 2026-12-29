@@ -25,24 +25,20 @@ object LiveWeatherFormat {
     const val PROGRESS_MAX = 100
 
     /**
-     * Durum çubuğu çipi / HyperIsland hapı için kısa metin: "14°" veya yağış yakınsa "14° · %70".
+     * Durum çubuğu çipi / HyperIsland hapı için çok kısa metin (≤ 7 karakter): yalnızca sıcaklık, ör. "14°".
+     * Yağış saati ve olasılığı başlık + contentText içinde ayrıntılandırılır.
      */
-    fun shortText(temperatureC: Double, tempUnit: TempUnit, rainProbability: Int? = null): String {
-        val temp = Units.formatTemp(temperatureC, tempUnit)
-        return if (rainProbability != null) "$temp · %$rainProbability" else temp
-    }
+    fun shortText(temperatureC: Double, tempUnit: TempUnit): String =
+        Units.formatTemp(temperatureC, tempUnit).take(7)
 
     fun build(forecast: Forecast, cityName: String, settings: Settings): LiveWeatherContent {
         val current = forecast.current
         val upcoming = ForecastSelector.next24Hours(forecast).take(RAIN_LOOKAHEAD_HOURS)
         val rainHour = upcoming
-            .filter { hour ->
-                (hour.precipitationMm ?: 0.0) > 0.0 &&
-                    (hour.precipitationProbability ?: 0) >= settings.rainThresholdPercent
-            }
-            .maxByOrNull { it.precipitationProbability ?: 0 }
+            .filter { RainSignal.qualifies(it, settings.rainThresholdPercent) }
+            .maxByOrNull { RainSignal.effectiveProbability(it) }
         val rainClock = rainHour?.let { TimeFormat.formatClock(it.time) }
-        val rainProbability = rainHour?.precipitationProbability
+        val rainProbability = rainHour?.let { RainSignal.effectiveProbability(it) }
 
         val condition = WeatherCodes.describe(current.weatherCode)
         val title = if (rainClock != null) {
@@ -58,12 +54,12 @@ object LiveWeatherFormat {
                 append(" · En yüksek ").append(Units.formatTemp(today.tempMaxC, settings.tempUnit))
                 append(" / En düşük ").append(Units.formatTemp(today.tempMinC, settings.tempUnit))
             }
-            if (rainProbability != null) {
-                append(" · Yağış %").append(rainProbability)
+            if (rainProbability != null && rainClock != null) {
+                append(" · Yağış ").append(rainClock).append(" · %").append(rainProbability)
             }
         }
 
-        val shortCritical = shortText(current.temperatureC, settings.tempUnit, rainProbability)
+        val shortCritical = shortText(current.temperatureC, settings.tempUnit)
 
         val min = today?.tempMinC ?: current.temperatureC
         val max = today?.tempMaxC ?: current.temperatureC

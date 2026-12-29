@@ -1,5 +1,6 @@
 package com.lyldz.rasit.data.weather
 
+import com.lyldz.rasit.BuildConfig
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +22,7 @@ class HttpJsonClient(
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
                 setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "Rasit/0.1.0 (Android)")
+                setRequestProperty("User-Agent", "Rasit/${BuildConfig.VERSION_NAME} (Android)")
             }
             val code = connection.responseCode
             if (code !in 200..299) {

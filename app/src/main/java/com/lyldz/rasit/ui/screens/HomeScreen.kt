@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.lyldz.rasit.BuildConfig
 import com.lyldz.rasit.data.cache.CacheFreshness
 import com.lyldz.rasit.data.model.AirQuality
 import com.lyldz.rasit.data.model.CachedWeather
@@ -927,7 +928,7 @@ private fun AttributionFooter() {
         )
         Spacer(Modifier.height(2.dp))
         Text(
-            text = "Rasıt 0.1.0",
+            text = "Rasıt ${BuildConfig.VERSION_NAME}",
             style = MaterialTheme.typography.labelSmall,
             color = palette.muted
         )

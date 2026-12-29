@@ -7,6 +7,7 @@ import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.model.WeatherDataSource
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
+import kotlinx.coroutines.CancellationException
 
 data class RefreshOutcome(
     val cached: CachedWeather?,
@@ -30,6 +31,8 @@ class WeatherRepository(
         }
         val source = try {
             dataSourceFactory(settings)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             return RefreshOutcome(previous, WeatherError.InvalidServer)
         }
@@ -37,6 +40,8 @@ class WeatherRepository(
             val forecast = source.fetchForecast(city.latitude, city.longitude)
             val airQuality = try {
                 source.fetchAirQuality(city.latitude, city.longitude)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 null
             }
@@ -50,6 +55,8 @@ class WeatherRepository(
             RefreshOutcome(snapshot, null)
         } catch (e: WeatherException) {
             RefreshOutcome(previous, e.error)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             RefreshOutcome(previous, WeatherError.Network)
         }

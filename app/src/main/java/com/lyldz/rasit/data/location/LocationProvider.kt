@@ -8,6 +8,7 @@ import android.location.Location
 import android.location.LocationManager
 import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -62,11 +63,15 @@ class LocationProvider(private val context: Context) {
                         continuation.invokeOnCancellation { signal.cancel() }
                     } catch (_: SecurityException) {
                         if (continuation.isActive) continuation.resume(null)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                         if (continuation.isActive) continuation.resume(null)
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }

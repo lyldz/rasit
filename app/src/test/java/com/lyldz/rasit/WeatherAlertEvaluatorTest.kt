@@ -22,7 +22,7 @@ class WeatherAlertEvaluatorTest {
 
     private fun hour(
         index: Int,
-        prob: Int = 0,
+        prob: Int? = 0,
         mm: Double = 0.0,
         code: Int? = 3,
         gust: Double? = 5.0
@@ -169,6 +169,43 @@ class WeatherAlertEvaluatorTest {
         assertEquals("rain:2026-12-29T10", advanced.lastRainSignature)
         val repeated = WeatherAlertEvaluator.evaluate(f, settings, advanced, now + 1000L, "İstanbul")
         assertTrue(repeated.isEmpty())
+    }
+
+    @Test
+    fun rainFallbackForNullProbability_usesMmAndWeatherCode() {
+        val mmHours = (0 until 12).map { i ->
+            if (i == 1) hour(i, prob = null, mm = 1.0, code = 61) else hour(i)
+        }
+        val mmAlerts = WeatherAlertEvaluator.evaluate(forecast(mmHours), Settings(rainThresholdPercent = 50), AlertState(), now, "İstanbul")
+        assertEquals(1, mmAlerts.count { it.kind == AlertKind.RAIN })
+        val mmAlert = mmAlerts.first { it.kind == AlertKind.RAIN }
+        assertEquals("rain:2026-12-29T09", mmAlert.signature)
+        assertTrue(mmAlert.body.contains("%65"))
+        assertTrue(mmAlert.body.contains("1,0 mm"))
+
+        val codeHours = (0 until 12).map { i ->
+            if (i == 2) hour(i, prob = null, mm = 0.0, code = 61) else hour(i)
+        }
+        val codeAlerts = WeatherAlertEvaluator.evaluate(forecast(codeHours), Settings(rainThresholdPercent = 50), AlertState(), now, "İstanbul")
+        assertEquals(1, codeAlerts.count { it.kind == AlertKind.RAIN })
+        assertTrue(codeAlerts.first { it.kind == AlertKind.RAIN }.body.contains("%50"))
+
+        val dryHours = (0 until 12).map { i ->
+            if (i == 2) hour(i, prob = null, mm = 0.0, code = 3) else hour(i)
+        }
+        assertTrue(
+            WeatherAlertEvaluator.evaluate(forecast(dryHours), Settings(rainThresholdPercent = 50), AlertState(), now, "İstanbul")
+                .none { it.kind == AlertKind.RAIN }
+        )
+
+        val highThreshold = WeatherAlertEvaluator.evaluate(
+            forecast(mmHours),
+            Settings(rainThresholdPercent = 80),
+            AlertState(),
+            now,
+            "İstanbul"
+        )
+        assertTrue(highThreshold.none { it.kind == AlertKind.RAIN })
     }
 
     @Test

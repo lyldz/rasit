@@ -28,6 +28,13 @@ object MapLibreBootstrap {
 
     fun createMapView(context: Context): Result<MapView> =
         ensureInitialized(context).mapCatching {
-            MapView(context).apply { onCreate(null) }
+            val view = MapView(context)
+            try {
+                view.onCreate(null)
+                view
+            } catch (t: Throwable) {
+                runCatching { if (!view.isDestroyed) view.onDestroy() }
+                throw t
+            }
         }
 }

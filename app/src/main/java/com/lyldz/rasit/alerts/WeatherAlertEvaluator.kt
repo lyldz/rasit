@@ -47,10 +47,10 @@ object WeatherAlertEvaluator {
 
         val rainWindow = upcoming.take(RAIN_LOOKAHEAD_HOURS)
         val rainPeak = rainWindow
-            .filter { (it.precipitationMm ?: 0.0) > 0.0 }
-            .maxByOrNull { it.precipitationProbability ?: 0 }
-        val peakProbability = rainPeak?.precipitationProbability ?: 0
-        if (rainPeak != null && peakProbability >= settings.rainThresholdPercent) {
+            .filter { RainSignal.qualifies(it, settings.rainThresholdPercent) }
+            .maxByOrNull { RainSignal.effectiveProbability(it) }
+        val peakProbability = rainPeak?.let { RainSignal.effectiveProbability(it) } ?: 0
+        if (rainPeak != null) {
             val maxPrecip = rainWindow.maxOfOrNull { it.precipitationMm ?: 0.0 } ?: 0.0
             val signature = "rain:${rainPeak.time.take(13)}"
             val cooldownPassed = now - state.lastRainAt >= RAIN_COOLDOWN_MS

@@ -109,6 +109,10 @@ class UnitsAndSettingsTest {
 
         val epoch = Instant.parse("2026-12-29T05:42:00Z").toEpochMilli()
         assertEquals("08:42", TimeFormat.formatLocalClock(epoch, 10800))
+        val midnight = Instant.parse("2026-12-29T00:00:00Z").toEpochMilli()
+        assertEquals("18:00", TimeFormat.formatLocalClock(midnight, 99_999_999))
+        assertEquals("06:00", TimeFormat.formatLocalClock(midnight, -99_999_999))
+        assertEquals("06:00", TimeFormat.formatLocalClock(midnight, Int.MIN_VALUE))
     }
 
     @Test
@@ -136,10 +140,39 @@ class UnitsAndSettingsTest {
         assertEquals("https://api.open-meteo.com", customPublic.forecastBaseUrl())
         assertEquals("https://air-quality-api.open-meteo.com", customPublic.airQualityBaseUrl())
 
+        val evilPath = Settings(
+            serverPreset = ServerPreset.CUSTOM,
+            customServerUrl = "https://evil.example/api.open-meteo.com"
+        )
+        assertEquals("https://evil.example/api.open-meteo.com", evilPath.forecastBaseUrl())
+        assertEquals("https://evil.example/api.open-meteo.com", evilPath.airQualityBaseUrl())
+
+        val proxied = Settings(
+            serverPreset = ServerPreset.CUSTOM,
+            customServerUrl = "https://api.open-meteo.com/proxy/"
+        )
+        assertEquals("https://api.open-meteo.com/proxy", proxied.forecastBaseUrl())
+        assertEquals("https://air-quality-api.open-meteo.com/proxy", proxied.airQualityBaseUrl())
+
         assertEquals("Sunucu adresi girin.", Settings.validateHttpsUrl("  ", "Sunucu adresi girin."))
         assertEquals("Adres https:// ile başlamalıdır.", Settings.validateHttpsUrl("http://ornek.com", "x"))
         assertEquals("Geçerli bir adres girin.", Settings.validateHttpsUrl("bozuk adres", "x"))
+        assertEquals(
+            "Adres kullanıcı bilgisi, sorgu veya parça içeremez.",
+            Settings.validateHttpsUrl("https://user:pass@ornek.com", "x")
+        )
+        assertEquals(
+            "Adres kullanıcı bilgisi, sorgu veya parça içeremez.",
+            Settings.validateHttpsUrl("https://ornek.com?x=1", "x")
+        )
+        assertEquals(
+            "Adres kullanıcı bilgisi, sorgu veya parça içeremez.",
+            Settings.validateHttpsUrl("https://ornek.com#x", "x")
+        )
+        assertEquals("Geçerli bir port girin.", Settings.validateHttpsUrl("https://ornek.com:99999", "x"))
+        assertEquals("Geçerli bir port girin.", Settings.validateHttpsUrl("https://ornek.com:0", "x"))
         assertNull(Settings.validateHttpsUrl("https://ornek.com:8445", "x"))
+        assertNull(Settings.validateHttpsUrl("HTTPS://ornek.com", "x"))
 
         val invalid = Settings(serverPreset = ServerPreset.CUSTOM, customServerUrl = "")
         assertEquals("Sunucu adresi girin.", invalid.customServerValidationError())

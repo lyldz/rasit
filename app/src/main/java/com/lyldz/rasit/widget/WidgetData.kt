@@ -6,6 +6,7 @@ import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.model.TempUnit
 import com.lyldz.rasit.data.weather.ForecastSelector
 import com.lyldz.rasit.util.WeatherCodes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 
 data class WidgetHour(
@@ -31,9 +32,9 @@ object WidgetDataLoader {
     suspend fun load(context: Context): WidgetData? {
         val app = context.applicationContext as? RasitApplication ?: return null
         val container = app.container
-        val settings = runCatching { container.settingsRepository.settings.first() }.getOrDefault(Settings())
-        val cities = runCatching { container.cityRepository.cities.first() }.getOrDefault(emptyList())
-        val selectedId = runCatching { container.cityRepository.selectedCityId.first() }.getOrNull()
+        val settings = cancellableCatching { container.settingsRepository.settings.first() }.getOrDefault(Settings())
+        val cities = cancellableCatching { container.cityRepository.cities.first() }.getOrDefault(emptyList())
+        val selectedId = cancellableCatching { container.cityRepository.selectedCityId.first() }.getOrNull()
         val city = cities.firstOrNull { it.id == selectedId } ?: cities.firstOrNull() ?: return null
         val cached = container.weatherRepository.loadCached(city.id) ?: return null
         val forecast = cached.forecast
@@ -57,4 +58,13 @@ object WidgetDataLoader {
             utcOffsetSeconds = forecast.utcOffsetSeconds
         )
     }
+
+    private suspend fun <T> cancellableCatching(block: suspend () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
 }

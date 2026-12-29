@@ -7,6 +7,7 @@ import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -33,9 +34,12 @@ data class UpdateInfo(
 sealed interface DownloadResult {
     data class Ok(val file: File) : DownloadResult
     data object Failed : DownloadResult
+    data object NetworkError : DownloadResult
     data object HashMismatch : DownloadResult
     data object IncompatibleApk : DownloadResult
 }
+
+private class HttpStatusException(val statusCode: Int) : IOException("HTTP $statusCode")
 
 /**
  * GitHub Releases üzerinden uygulama içi güncelleme (lyldz/rasit).
@@ -44,11 +48,11 @@ sealed interface DownloadResult {
  * - Yalnızca HTTPS, 443 portu ve GitHub alan adları (github.com, api.github.com,
  *   objects.githubusercontent.com, release-assets.githubusercontent.com).
  * - İndirme adresi yalnızca `github.com/lyldz/rasit/releases/download/<etiket>/<dosya>`.
- * - Yönlendirmeler elle izlenir (en fazla 4 adım) ve her adımda allowlist doğrulanır.
+ * - İlk URL ve tüm yönlendirmeler (en fazla 4 adım) her adımda allowlist'e karşı doğrulanır.
  * - Tüm istek başlıkları bağlantı açılmadan (`responseCode` okunmadan) önce uygulanır.
- * - `.sha256` asset'i varsa zorunlu doğrulanır; ayrıca paket adı, versionCode ve
- *   imza sertifikası kurulu uygulamayla karşılaştırılır.
- * - `CancellationException` yutulmaz; yarım indirmeler ve eski `filesDir/updates/`
+ * - `.sha256` asset'i varsa zorunlu doğrulanır; ağ hatası özet uyuşmazlığından ayrıdır;
+ *   ayrıca paket adı, versionCode ve imza sertifikası kurulu uygulamayla karşılaştırılır.
+ * - `CancellationException` yutulmaz; yarım indirmeler ve eski `cacheDir/updates/`
  *   dosyaları temizlenir.
  */
 object Updater {
@@ -200,13 +204,18 @@ object Updater {
     fun currentVersion(ctx: Context): String =
         runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "0"
 
+    /**
+     * İlk URL ve her yönlendirme adımı [isAllowedUrl] ile doğrulanır; yönlendirmeler
+     * elle izlenir (en fazla 4 adım) ve tüm başlıklar `responseCode` okunmadan önce eklenir.
+     */
     internal fun open(
         url: String,
         timeout: Int,
         headers: Map<String, String> = emptyMap(),
-        isAllowedRedirect: (URL) -> Boolean = ::isAllowedRedirectUrl,
+        isAllowedUrl: (URL) -> Boolean = ::isAllowedRedirectUrl,
     ): HttpURLConnection {
         var current = URL(url)
+        if (!isAllowedUrl(current)) throw IOException("Untrusted URL host")
         repeat(MAX_REDIRECTS + 1) { attempt ->
             val conn = (current.openConnection() as HttpURLConnection).apply {
                 connectTimeout = timeout
@@ -228,7 +237,7 @@ object Updater {
                 if (attempt == MAX_REDIRECTS) throw IOException("Too many redirects")
                 if (location.isNullOrBlank()) throw IOException("Redirect without location")
                 val next = URL(current, location)
-                if (!isAllowedRedirect(next)) throw IOException("Untrusted redirect host")
+                if (!isAllowedUrl(next)) throw IOException("Untrusted redirect host")
                 current = next
             } else {
                 return conn
@@ -241,10 +250,10 @@ object Updater {
 
     internal suspend fun fetchLatest(
         url: String,
-        isAllowedRedirect: (URL) -> Boolean = ::isAllowedRedirectUrl,
+        isAllowedUrl: (URL) -> Boolean = ::isAllowedRedirectUrl,
     ): UpdateInfo? = withContext(Dispatchers.IO) {
         runCatching {
-            val conn = open(url, 8000, API_HEADERS, isAllowedRedirect)
+            val conn = open(url, 8000, API_HEADERS, isAllowedUrl)
             try {
                 if (conn.responseCode != 200) {
                     null
@@ -259,18 +268,25 @@ object Updater {
             ?.let(::selectUpdate)
     }
 
-    private fun fetchText(url: String): String? = runCatching {
-        val conn = open(url, 8000)
+    private fun fetchTextBlocking(
+        url: String,
+        timeoutMs: Int = 8000,
+        isAllowedUrl: (URL) -> Boolean = ::isAllowedRedirectUrl,
+    ): String {
+        val conn = open(url, timeoutMs, emptyMap(), isAllowedUrl)
         try {
-            if (conn.responseCode == 200) conn.inputStream.bufferedReader().use { it.readText() } else null
+            val code = conn.responseCode
+            if (code != 200) throw HttpStatusException(code)
+            return conn.inputStream.bufferedReader().use { it.readText() }
         } finally {
             conn.disconnect()
         }
-    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+    }
 
-    internal fun updatesDir(ctx: Context): File = File(ctx.filesDir, UPDATE_DIR_NAME)
+    /** APK'lar ve geçici dosyalar `cacheDir/updates/` altında tutulur; yedeklemeye dahil edilmez. */
+    internal fun updatesDir(ctx: Context): File = File(ctx.cacheDir, UPDATE_DIR_NAME)
 
-    /** `filesDir/updates/` içindeki eski APK/geçici dosyaları temizler; silinen dosya sayısını döner. */
+    /** `cacheDir/updates/` içindeki eski APK/geçici dosyaları temizler; silinen dosya sayısını döner. */
     internal fun cleanupStaleUpdates(
         dir: File,
         now: Long = System.currentTimeMillis(),
@@ -306,8 +322,9 @@ object Updater {
         !archive.isNullOrEmpty() && !own.isNullOrEmpty() && archive == own
 
     /**
-     * APK'yı `filesDir/updates/` altına indirir ve doğrular.
-     * [onProgress] ana iş parçacığında (indirilen bayt, toplam bayt; toplam bilinmiyorsa <= 0) çağrılır.
+     * APK'yı `cacheDir/updates/` altına indirir ve doğrular. Ağ işlemleri ve `.sha256`
+     * getirimi `Dispatchers.IO` içinde yapılır; [onProgress] indirme iş parçacığından
+     * (indirilen bayt, toplam bayt; toplam bilinmiyorsa <= 0) çağrılır.
      */
     suspend fun download(
         ctx: Context,
@@ -315,65 +332,105 @@ object Updater {
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): DownloadResult {
         if (!isTrustedUrl(info.downloadUrl) || info.sizeBytes > MAX_APK_BYTES) return DownloadResult.Failed
-        val expectedSha = if (info.sha256Url != null) {
-            val shaUrl = info.sha256Url.takeIf(::isTrustedUrl) ?: return DownloadResult.HashMismatch
-            val text = fetchText(shaUrl) ?: return DownloadResult.HashMismatch
-            parseSha256(text) ?: return DownloadResult.HashMismatch
+        if (info.sha256Url != null && !isTrustedUrl(info.sha256Url)) return DownloadResult.HashMismatch
+        return downloadToDir(
+            info = info,
+            dir = updatesDir(ctx),
+            onProgress = onProgress,
+            verifyApk = { isCompatibleUpdate(ctx, it) },
+            urlValidator = { isTrustedUrl(it) },
+            redirectValidator = { isAllowedRedirectUrl(it) }
+        )
+    }
+
+    /**
+     * Ağ çağrılarını içeren indirme çekirdeği; tüm ağ işlemleri `Dispatchers.IO` üzerinde
+     * yürür. Birim testlerinde yerel `HttpServer` ile kullanılabilmesi için url doğrulayıcıları
+     * parametredir.
+     */
+    internal suspend fun downloadToDir(
+        info: UpdateInfo,
+        dir: File,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+        verifyApk: (File) -> Boolean,
+        urlValidator: (String) -> Boolean,
+        redirectValidator: (URL) -> Boolean,
+        maxApkBytes: Long = MAX_APK_BYTES
+    ): DownloadResult = withContext(Dispatchers.IO) {
+        if (!urlValidator(info.downloadUrl) || info.sizeBytes > maxApkBytes) return@withContext DownloadResult.Failed
+        val expectedSha: String? = if (info.sha256Url != null) {
+            val shaUrl = info.sha256Url.takeIf(urlValidator) ?: return@withContext DownloadResult.HashMismatch
+            val shaText = try {
+                fetchTextBlocking(shaUrl, 8000, redirectValidator)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: IOException) {
+                return@withContext DownloadResult.NetworkError
+            } catch (_: Exception) {
+                return@withContext DownloadResult.NetworkError
+            }
+            parseSha256(shaText) ?: return@withContext DownloadResult.HashMismatch
         } else {
             null
         }
-        return withContext(Dispatchers.IO) {
-            val dir = updatesDir(ctx)
-            var destination: File? = null
-            var keepFile = false
-            var connection: HttpURLConnection? = null
-            try {
-                if (!dir.exists() && !dir.mkdirs()) return@withContext DownloadResult.Failed
-                cleanupStaleUpdates(dir, System.currentTimeMillis())
-                connection = open(info.downloadUrl, 30_000)
-                if (connection.responseCode != 200) return@withContext DownloadResult.Failed
-                val total = connection.contentLengthLong
-                if (total > MAX_APK_BYTES) return@withContext DownloadResult.Failed
-                val temp = File.createTempFile("rasit-", ".apk", dir)
-                destination = temp
-                var done = 0L
-                var lastReport = 0L
-                connection.inputStream.use { input ->
-                    temp.outputStream().use { output ->
-                        val buf = ByteArray(32 * 1024)
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            done += n
-                            if (done > MAX_APK_BYTES) return@withContext DownloadResult.Failed
-                            output.write(buf, 0, n)
-                            val now = System.currentTimeMillis()
-                            if (now - lastReport >= 150) {
-                                lastReport = now
-                                withContext(Dispatchers.Main) { onProgress(done, total) }
-                            }
+        var destination: File? = null
+        var keepFile = false
+        var connection: HttpURLConnection? = null
+        var disconnectOnCancel: kotlinx.coroutines.DisposableHandle? = null
+        try {
+            if (!dir.exists() && !dir.mkdirs()) return@withContext DownloadResult.Failed
+            cleanupStaleUpdates(dir, System.currentTimeMillis())
+            connection = open(info.downloadUrl, 30_000, emptyMap(), redirectValidator)
+            val conn = connection
+            disconnectOnCancel = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                runCatching { conn.disconnect() }
+            }
+            if (connection.responseCode != 200) return@withContext DownloadResult.NetworkError
+            val total = connection.contentLengthLong
+            if (total > maxApkBytes) return@withContext DownloadResult.Failed
+            val temp = File.createTempFile("rasit-", ".apk", dir)
+            destination = temp
+            var done = 0L
+            var lastReport = 0L
+            connection.inputStream.use { input ->
+                temp.outputStream().use { output ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        done += n
+                        if (done > maxApkBytes) return@withContext DownloadResult.Failed
+                        output.write(buf, 0, n)
+                        val now = System.currentTimeMillis()
+                        if (now - lastReport >= 150) {
+                            lastReport = now
+                            onProgress(done, total)
                         }
                     }
                 }
-                if (done <= 0 || (total > 0 && done != total)) return@withContext DownloadResult.Failed
-                withContext(Dispatchers.Main) { onProgress(done, total) }
-                when {
-                    expectedSha != null && sha256Of(temp) != expectedSha -> DownloadResult.HashMismatch
-                    !isCompatibleUpdate(ctx, temp) -> DownloadResult.IncompatibleApk
-                    else -> {
-                        keepFile = true
-                        DownloadResult.Ok(temp)
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                DownloadResult.Failed
-            } finally {
-                connection?.disconnect()
-                if (!keepFile) runCatching { destination?.delete() }
             }
+            if (done <= 0 || (total > 0 && done != total)) return@withContext DownloadResult.NetworkError
+            onProgress(done, total)
+            when {
+                expectedSha != null && sha256Of(temp) != expectedSha -> DownloadResult.HashMismatch
+                !verifyApk(temp) -> DownloadResult.IncompatibleApk
+                else -> {
+                    keepFile = true
+                    DownloadResult.Ok(temp)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IOException) {
+            currentCoroutineContext().ensureActive()
+            DownloadResult.NetworkError
+        } catch (_: Exception) {
+            DownloadResult.Failed
+        } finally {
+            disconnectOnCancel?.dispose()
+            connection?.disconnect()
+            if (!keepFile) runCatching { destination?.delete() }
         }
     }
 
