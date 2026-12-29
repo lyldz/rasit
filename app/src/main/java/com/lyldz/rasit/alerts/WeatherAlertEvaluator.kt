@@ -34,6 +34,25 @@ object WeatherAlertEvaluator {
     const val HEAVY_PRECIP_MM: Double = 10.0
     const val HIGH_GUST_KMH: Double = 55.0
 
+    private enum class SevereKind(val priority: Int) {
+        THUNDERSTORM(5),
+        FREEZING_RAIN(4),
+        HEAVY_SNOW(4),
+        HEAVY_RAIN(4),
+        WIND(2)
+    }
+
+    private data class SevereCandidate(
+        val kind: SevereKind,
+        val time: String,
+        val precipitationMm: Double,
+        val windGustsKmh: Double
+    )
+
+    private val SEVERE_COMPARATOR = compareBy<SevereCandidate> { it.kind.priority }
+        .thenBy { it.precipitationMm }
+        .thenBy { it.windGustsKmh }
+
     fun evaluate(
         forecast: Forecast,
         settings: Settings,
@@ -51,16 +70,23 @@ object WeatherAlertEvaluator {
             .maxByOrNull { RainSignal.effectiveProbability(it) }
         val peakProbability = rainPeak?.let { RainSignal.effectiveProbability(it) } ?: 0
         if (rainPeak != null) {
-            val maxPrecip = rainWindow.maxOfOrNull { it.precipitationMm ?: 0.0 } ?: 0.0
             val signature = "rain:${rainPeak.time.take(13)}"
             val cooldownPassed = now - state.lastRainAt >= RAIN_COOLDOWN_MS
             if (signature != state.lastRainSignature && cooldownPassed) {
+                val peakMm = rainPeak.precipitationMm ?: 0.0
+                val peakPrecipText = Units.formatPrecip(peakMm)
+                val body = buildString {
+                    append("Önümüzdeki $RAIN_LOOKAHEAD_HOURS saatte yağış olasılığı %$peakProbability")
+                    if (peakMm > 0.0 && peakPrecipText != "0,0 mm") {
+                        append(", beklenen yağış $peakPrecipText")
+                    }
+                    append(".")
+                }
                 alerts.add(
                     WeatherAlert(
                         kind = AlertKind.RAIN,
                         title = "Yağış uyarısı: $cityName",
-                        body = "Önümüzdeki $RAIN_LOOKAHEAD_HOURS saatte yağış olasılığı %$peakProbability, " +
-                            "beklenen yağış ${Units.formatPrecip(maxPrecip)}.",
+                        body = body,
                         signature = signature
                     )
                 )
@@ -69,30 +95,32 @@ object WeatherAlertEvaluator {
 
         if (settings.severeWeatherEnabled) {
             val severeWindow = upcoming.take(SEVERE_LOOKAHEAD_HOURS)
-            val severeHour = severeWindow.firstOrNull { hour ->
-                WeatherCodes.isSevere(hour.weatherCode) ||
-                    (hour.precipitationMm ?: 0.0) >= HEAVY_PRECIP_MM ||
-                    (hour.windGustsKmh ?: 0.0) >= HIGH_GUST_KMH
+            val candidates = buildList {
+                severeCandidate(
+                    time = forecast.current.time,
+                    code = forecast.current.weatherCode,
+                    precipitationMm = forecast.current.precipitationMm,
+                    windGustsKmh = forecast.current.windGustsKmh ?: 0.0
+                )?.let(::add)
+                severeWindow.forEach { hour ->
+                    severeCandidate(
+                        time = hour.time,
+                        code = hour.weatherCode,
+                        precipitationMm = hour.precipitationMm ?: 0.0,
+                        windGustsKmh = hour.windGustsKmh ?: 0.0
+                    )?.let(::add)
+                }
             }
-            val currentSevere = WeatherCodes.isSevere(forecast.current.weatherCode) ||
-                (forecast.current.windGustsKmh ?: 0.0) >= HIGH_GUST_KMH
-            if (severeHour != null || currentSevere) {
-                val signature = "severe:${(severeHour?.time ?: forecast.current.time).take(13)}"
+            val worst = candidates.maxWithOrNull(SEVERE_COMPARATOR)
+            if (worst != null) {
+                val signature = "severe:${worst.time.take(13)}"
                 val cooldownPassed = now - state.lastSevereAt >= SEVERE_COOLDOWN_MS
                 if (signature != state.lastSevereSignature && cooldownPassed) {
-                    val detail = when {
-                        WeatherCodes.isSevere(severeHour?.weatherCode) ||
-                            WeatherCodes.isSevere(forecast.current.weatherCode) ->
-                            "gök gürültülü fırtına bekleniyor."
-                        (severeHour?.precipitationMm ?: 0.0) >= HEAVY_PRECIP_MM ->
-                            "kuvvetli yağış bekleniyor (${Units.formatPrecip(severeHour?.precipitationMm)})."
-                        else -> "kuvvetli rüzgâr hamlesi bekleniyor."
-                    }
                     alerts.add(
                         WeatherAlert(
                             kind = AlertKind.SEVERE,
                             title = "Şiddetli hava uyarısı: $cityName",
-                            body = "$cityName için önümüzdeki $SEVERE_LOOKAHEAD_HOURS saatte $detail",
+                            body = "$cityName için önümüzdeki $SEVERE_LOOKAHEAD_HOURS saatte ${severeDetail(worst)}",
                             signature = signature
                         )
                     )
@@ -100,6 +128,37 @@ object WeatherAlertEvaluator {
             }
         }
         return alerts
+    }
+
+    private fun severeCandidate(
+        time: String,
+        code: Int?,
+        precipitationMm: Double,
+        windGustsKmh: Double
+    ): SevereCandidate? {
+        val kind = when {
+            WeatherCodes.isThunderstorm(code) -> SevereKind.THUNDERSTORM
+            WeatherCodes.isFreezingRain(code) -> SevereKind.FREEZING_RAIN
+            WeatherCodes.isHeavySnow(code) -> SevereKind.HEAVY_SNOW
+            WeatherCodes.isHeavyRain(code) || precipitationMm >= HEAVY_PRECIP_MM -> SevereKind.HEAVY_RAIN
+            windGustsKmh >= HIGH_GUST_KMH -> SevereKind.WIND
+            else -> return null
+        }
+        return SevereCandidate(kind, time, precipitationMm, windGustsKmh)
+    }
+
+    private fun severeDetail(candidate: SevereCandidate): String = when (candidate.kind) {
+        SevereKind.THUNDERSTORM -> "gök gürültülü fırtına bekleniyor."
+        SevereKind.FREEZING_RAIN -> "donan yağmur bekleniyor."
+        SevereKind.HEAVY_SNOW -> "yoğun kar yağışı bekleniyor."
+        SevereKind.HEAVY_RAIN -> {
+            if (candidate.precipitationMm > 0.0) {
+                "kuvvetli yağış bekleniyor (${Units.formatPrecip(candidate.precipitationMm)})."
+            } else {
+                "kuvvetli yağış bekleniyor."
+            }
+        }
+        SevereKind.WIND -> "kuvvetli rüzgâr hamlesi bekleniyor."
     }
 
     fun advanceState(state: AlertState, alerts: List<WeatherAlert>, now: Long): AlertState {

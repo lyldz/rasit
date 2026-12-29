@@ -34,7 +34,7 @@ object Units {
     fun formatWind(kmh: Double?, unit: WindUnit): String {
         if (kmh == null || kmh.isNaN()) return "—"
         return when (unit) {
-            WindUnit.KMH -> "${formatNumber(kmh, 0)} km/s"
+            WindUnit.KMH -> "${formatNumber(kmh, 0)} km/sa"
             WindUnit.MS -> "${formatNumber(kmh / 3.6, 1)} m/s"
         }
     }

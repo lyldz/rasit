@@ -51,10 +51,14 @@ object WeatherCodes {
     }
 
     /** Fırtına veya vatandaşı uyarmayı gerektiren ağır hava koşulları. */
-    fun isSevere(code: Int?): Boolean = when (code) {
-        null -> false
-        in 95..99 -> true
-        65, 67, 75, 82, 86 -> true
-        else -> false
-    }
+    fun isSevere(code: Int?): Boolean =
+        isThunderstorm(code) || isHeavyRain(code) || isFreezingRain(code) || isHeavySnow(code)
+
+    fun isThunderstorm(code: Int?): Boolean = code != null && code in 95..99
+
+    fun isHeavyRain(code: Int?): Boolean = code == 65 || code == 82
+
+    fun isFreezingRain(code: Int?): Boolean = code == 67
+
+    fun isHeavySnow(code: Int?): Boolean = code == 75 || code == 86
 }

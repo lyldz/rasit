@@ -14,7 +14,7 @@ enum class TempUnit(val label: String, val symbol: String) {
 }
 
 enum class WindUnit(val label: String) {
-    KMH("km/s"),
+    KMH("km/sa"),
     MS("m/s")
 }
 
@@ -25,13 +25,11 @@ enum class ForecastModel(val label: String, val detail: String, val apiValue: St
 }
 
 enum class ServerPreset(val label: String) {
-    OWN("Kendi Sunucu"),
     OPEN_METEO("Open-Meteo"),
     CUSTOM("Özel")
 }
 
 object ServerDefaults {
-    const val OWN_BASE_URL = "https://vds8.tail2f7d7.ts.net:8445"
     const val OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com"
     const val OPEN_METEO_AIR_URL = "https://air-quality-api.open-meteo.com"
     const val GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
@@ -54,13 +52,11 @@ data class Settings(
     val severeWeatherEnabled: Boolean = true
 ) {
     fun forecastBaseUrl(): String = when (serverPreset) {
-        ServerPreset.OWN -> ServerDefaults.OWN_BASE_URL
         ServerPreset.OPEN_METEO -> ServerDefaults.OPEN_METEO_FORECAST_URL
         ServerPreset.CUSTOM -> normalizeCustomServerUrl(customServerUrl)
     }
 
     fun airQualityBaseUrl(): String = when (serverPreset) {
-        ServerPreset.OWN -> ServerDefaults.OWN_BASE_URL
         ServerPreset.OPEN_METEO -> ServerDefaults.OPEN_METEO_AIR_URL
         ServerPreset.CUSTOM -> {
             val base = normalizeCustomServerUrl(customServerUrl)

@@ -102,13 +102,18 @@ object OpenMeteoParser {
         for (i in 0 until times.length()) {
             val time = times.optString(i, "")
             if (time.isBlank()) continue
+            val temperature = temps.doubleAt(i)
+            val weatherCode = codes.intAt(i)
+            // Kısmi model yanıtlarında (ör. ICON kuyruğu) yalnız olasılık/is_day kalan
+            // saatleri tahmin satırı olarak gösterme.
+            if (temperature == null && weatherCode == null) continue
             result.add(
                 HourlyPoint(
                     time = time,
-                    temperatureC = temps.doubleAt(i),
+                    temperatureC = temperature,
                     precipitationProbability = probs.intAt(i),
                     precipitationMm = precips.doubleAt(i),
-                    weatherCode = codes.intAt(i),
+                    weatherCode = weatherCode,
                     uvIndex = uvs.doubleAt(i),
                     humidityPercent = humidity.intAt(i),
                     windSpeedKmh = winds.doubleAt(i),
@@ -137,12 +142,18 @@ object OpenMeteoParser {
         for (i in 0 until dates.length()) {
             val date = dates.optString(i, "")
             if (date.isBlank()) continue
+            val weatherCode = codes.intAt(i)
+            val maxTemp = maxTemps.doubleAt(i)
+            val minTemp = minTemps.doubleAt(i)
+            // Modelin kapsamadığı kuyruk günleri (tarih ve gün doğumu dolu olsa bile
+            // sıcaklık/hava kodu boş) "Bilinmiyor / — / —" satırına dönüşmesin.
+            if (maxTemp == null && minTemp == null && weatherCode == null) continue
             result.add(
                 DailyPoint(
                     date = date,
-                    weatherCode = codes.intAt(i),
-                    tempMaxC = maxTemps.doubleAt(i),
-                    tempMinC = minTemps.doubleAt(i),
+                    weatherCode = weatherCode,
+                    tempMaxC = maxTemp,
+                    tempMinC = minTemp,
                     precipitationSumMm = precipSums.doubleAt(i),
                     precipitationProbabilityMax = precipProbs.intAt(i),
                     sunrise = sunrises.stringAt(i),

@@ -59,8 +59,7 @@ private fun openAppAction(context: Context) =
     actionStartActivity(Intent(context, MainActivity::class.java))
 
 @Composable
-private fun SmallContent(data: WidgetData?) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+private fun SmallContent(context: Context, data: WidgetData?) {
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
@@ -96,8 +95,7 @@ private fun SmallContent(data: WidgetData?) {
 }
 
 @Composable
-private fun MediumContent(data: WidgetData?) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+private fun MediumContent(context: Context, data: WidgetData?) {
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
@@ -177,14 +175,14 @@ private fun MediumContent(data: WidgetData?) {
 class RasitSmallWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val data = WidgetDataLoader.load(context)
-        provideContent { SmallContent(data) }
+        provideContent { SmallContent(context, data) }
     }
 }
 
 class RasitMediumWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val data = WidgetDataLoader.load(context)
-        provideContent { MediumContent(data) }
+        provideContent { MediumContent(context, data) }
     }
 }
 

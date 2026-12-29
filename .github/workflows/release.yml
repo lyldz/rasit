@@ -184,7 +184,7 @@ jobs:
             ## Rasıt ${{ github.ref_name }}
 
             - **Varsayılan veri sunucusu artık Open-Meteo** (`api.open-meteo.com`); ek kurulum gerektirmez.
-            - Tailscale/Tailnet üzerindeki kendi sunucunuz artık isteğe bağlı **Kendi Sunucu** seçeneği olarak Ayarlar'da duruyor.
+            - Kendi Open-Meteo uyumlu HTTPS sunucunuz isteğe bağlı **Özel** seçeneğiyle Ayarlar'da girilebilir.
             - **İlk normal imzalı sürüm:** Bu sürümden itibaren APK'lar release anahtarıyla imzalanır ve SHA-256 özeti yayınlanır.
             - **Sürüm geçişi:** `v0.1.0` / `v0.1.1` debug imzalı sürümlerden geçerken uygulamayı **bir kez kaldırıp** bu sürümü yeniden kurun.
             - **Dosyalar:** `app-release.apk` ve `app-release.apk.sha256`.

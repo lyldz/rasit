@@ -61,6 +61,7 @@ import com.lyldz.rasit.data.cache.CacheFreshness
 import com.lyldz.rasit.data.model.AirQuality
 import com.lyldz.rasit.data.model.CachedWeather
 import com.lyldz.rasit.data.model.DailyPoint
+import com.lyldz.rasit.data.model.ForecastModel
 import com.lyldz.rasit.data.model.Forecast
 import com.lyldz.rasit.data.model.HourlyPoint
 import com.lyldz.rasit.data.model.SavedCity
@@ -708,10 +709,29 @@ private fun PrecipChart(hours: List<HourlyPoint>) {
 private fun DailySection(forecast: Forecast, settings: Settings) {
     val palette = LocalRasitPalette.current
     val shape = RoundedCornerShape(12.dp)
+    val days = forecast.daily.take(10)
+    val title = when {
+        days.isEmpty() -> "Günlük tahmin"
+        days.size >= 10 -> "10 günlük tahmin"
+        else -> "${days.size} günlük tahmin"
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
-        SectionTitle("10 günlük tahmin")
+        SectionTitle(title)
+        if (days.isNotEmpty() && days.size < 10) {
+            Spacer(Modifier.height(2.dp))
+            val note = if (settings.model == ForecastModel.AUTO) {
+                "Bu konum için ${days.size} günlük veri sağlandı."
+            } else {
+                "${settings.model.label} bu konum için ${days.size} günlük veri sağladı."
+            }
+            Text(
+                text = note,
+                style = MaterialTheme.typography.bodySmall,
+                color = palette.muted
+            )
+        }
         Spacer(Modifier.height(8.dp))
-        if (forecast.daily.isEmpty()) {
+        if (days.isEmpty()) {
             Text(
                 text = "Günlük tahmin verisi yok.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -725,7 +745,7 @@ private fun DailySection(forecast: Forecast, settings: Settings) {
                     .border(1.dp, palette.border, shape)
                     .background(palette.surface)
             ) {
-                forecast.daily.take(10).forEachIndexed { index, day ->
+                days.forEachIndexed { index, day ->
                     if (index > 0) Hairline()
                     DailyRow(index = index, day = day, settings = settings)
                 }
@@ -934,4 +954,3 @@ private fun AttributionFooter() {
         )
     }
 }
-

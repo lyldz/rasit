@@ -9,8 +9,8 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
- * Open-Meteo uyumlu sunucuya (varsayılan: Tailnet üzerindeki kendi sunucu,
- * istenirse api.open-meteo.com veya özel sunucu) bağlanan veri kaynağı.
+ * Open-Meteo uyumlu sunucuya (varsayılan: api.open-meteo.com, istenirse özel HTTPS sunucu)
+ * bağlanan veri kaynağı.
  */
 class OpenMeteoWeatherDataSource(
     private val forecastBaseUrl: String,

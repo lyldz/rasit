@@ -7,7 +7,7 @@ Sade, reklamsız, Türkçe hava durumu uygulaması (`com.lyldz.rasit`).
 - **Tema:** Arduaz & Taş (açık `#F5F4EF` / vurgu `#285875`; saf OLED koyu `#000000` / vurgu `#6BA4C8`)
 - **Logo:** C — Sakin Ufuk (vektör uyarlanabilir ve tek renk temalı simge)
 - **Veri Kaynağı:** Open-Meteo (ECMWF / ICON, hava kalitesi & polen — değiştirilebilir `WeatherDataSource` arayüzüyle)
-- **Veri Sunucusu:** Varsayılan olarak Open-Meteo genel API'si (`api.open-meteo.com`); Tailnet üzerindeki kendi sunucunuz Ayarlar'da isteğe bağlı **Kendi Sunucu** seçeneğidir
+- **Veri Sunucusu:** Varsayılan olarak Open-Meteo genel API'si (`api.open-meteo.com`); kendi Open-Meteo uyumlu HTTPS sunucunuz Ayarlar'da isteğe bağlı **Özel** seçeneğiyle girilebilir
 - **Yağış Radarı:** MapLibre + RainViewer (son 2 saat, Zoom 7, Universal Blue; değiştirilebilir `RadarTileSource`)
 - **Şehir Arama:** Uygulama içi gömülü Türkiye 81 il + önemli ilçeler (`assets/tr_cities.json`) + yabancı şehirler için harici Open-Meteo Geocoding
 - **Widget & Bildirim:** Glance widget (küçük + orta), saatte 1 WorkManager yenileme, yağmur/şiddetli hava bildirimi
