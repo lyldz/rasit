@@ -169,6 +169,39 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun modelChange_forcesRefreshEvenWhenCacheIsFresh() = vmTest {
+        val cityA = testCity("a", "A")
+        val deps = TestContainer(cities = FakeCityRepository(listOf(cityA), cityA.id))
+        deps.cacheStore.entries["a"] = testCached(
+            fetchedAt = System.currentTimeMillis(),
+            temperatureC = 10.0
+        )
+        deps.weather.autoRespond = { _, _, _ ->
+            RefreshOutcome(
+                testCached(fetchedAt = System.currentTimeMillis(), temperatureC = 12.0),
+                null
+            )
+        }
+        val homeVm = deps.homeViewModel()
+        val settingsVm = deps.settingsViewModel()
+        try {
+            advanceUntilIdle()
+            assertEquals(1, deps.weather.calls.size)
+
+            // Önbellek taze olsa bile model değişimi zorunlu yenileme yapmalı.
+            settingsVm.updateSettings { it.copy(model = ForecastModel.ICON) }
+            advanceUntilIdle()
+            assertEquals(2, deps.weather.calls.size)
+            assertEquals(ForecastModel.ICON, deps.weather.calls.last().settings.model)
+            assertEquals(ForecastModel.ICON, homeVm.settings.value.model)
+            assertEquals(12.0, homeVm.home.value.cached!!.forecast.current.temperatureC, 0.0)
+        } finally {
+            homeVm.viewModelScope.cancel()
+            settingsVm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
     fun activeCityFlow_switchesCitiesUpdatesMetadataAndFallsBackOnRemoval() = vmTest {
         val cityA = testCity("a", "A")
         val cityB = testCity("b", "B")
