@@ -30,17 +30,37 @@ import com.lyldz.rasit.data.repository.WeatherRepository
 import com.lyldz.rasit.di.AppContainer
 import com.lyldz.rasit.di.AppContainerDependencies
 import com.lyldz.rasit.di.AppForegroundState
+import com.lyldz.rasit.ui.CitiesViewModel
+import com.lyldz.rasit.ui.HomeViewModel
+import com.lyldz.rasit.ui.RadarViewModel
+import com.lyldz.rasit.ui.SettingsViewModel
 import com.lyldz.rasit.widget.WidgetUpdater
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+
+@OptIn(ExperimentalCoroutinesApi::class)
+fun vmTest(block: suspend TestScope.() -> Unit) = runTest {
+    Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+    try {
+        block()
+    } finally {
+        Dispatchers.resetMain()
+    }
+}
 
 fun testCity(
     id: String,
@@ -304,7 +324,12 @@ class FakeWidgetUpdater : WidgetUpdater {
 }
 
 class FakeLocationProvider(var point: GeoPoint? = null) : LocationProvider {
-    override suspend fun currentLocation(): GeoPoint? = point
+    var handler: (suspend () -> GeoPoint?)? = null
+
+    override suspend fun currentLocation(): GeoPoint? {
+        val custom = handler
+        return if (custom != null) custom() else point
+    }
 }
 
 class FakeCityCatalog(
@@ -332,8 +357,10 @@ class FakeRadarTileSource : RadarTileSource {
     override val attribution: String = "Test"
     var frames: List<RadarFrame> = emptyList()
     var failure: Exception? = null
+    val fetchCount = AtomicInteger(0)
 
     override suspend fun fetchFrames(): List<RadarFrame> {
+        fetchCount.incrementAndGet()
         failure?.let { throw it }
         return frames
     }
@@ -345,11 +372,9 @@ class FakeUpdaterService : UpdaterService {
     var fetchLatestHandler: suspend () -> UpdateInfo? = { null }
     var downloadHandler: suspend (UpdateInfo, (Long, Long) -> Unit) -> DownloadResult =
         { _, _ -> DownloadResult.Failed }
-    var installHandler: (File) -> Unit = {}
 
     val fetchCount = AtomicInteger(0)
     val downloads = CopyOnWriteArrayList<UpdateInfo>()
-    val installs = CopyOnWriteArrayList<File>()
 
     override suspend fun fetchLatest(): UpdateInfo? {
         fetchCount.incrementAndGet()
@@ -363,17 +388,16 @@ class FakeUpdaterService : UpdaterService {
         downloads += info
         return downloadHandler(info, onProgress)
     }
-
-    override fun install(apkFile: File) {
-        installs += apkFile
-        installHandler(apkFile)
-    }
 }
 
 class FakeGeocodingDataSource(
-    private val results: List<SavedCity> = emptyList()
+    private val results: List<SavedCity> = emptyList(),
+    var failure: Exception? = null
 ) : GeocodingDataSource {
-    override suspend fun search(query: String, count: Int): List<SavedCity> = results.take(count)
+    override suspend fun search(query: String, count: Int): List<SavedCity> {
+        failure?.let { throw it }
+        return results.take(count)
+    }
 }
 
 class FakeForegroundState(initial: Boolean = true) : AppForegroundState {
@@ -415,3 +439,32 @@ class TestContainer(
         )
     )
 }
+
+fun TestContainer.homeViewModel(): HomeViewModel = HomeViewModel(
+    settingsRepository = settings,
+    cityRepository = cities,
+    weatherRepository = weather,
+    notificationHelper = notifications,
+    widgetUpdater = widgets,
+    locationProvider = location,
+    cityCatalog = catalog
+)
+
+fun TestContainer.radarViewModel(): RadarViewModel = RadarViewModel(
+    tileSource = radar,
+    cityRepository = cities
+)
+
+fun TestContainer.citiesViewModel(): CitiesViewModel = CitiesViewModel(
+    cityRepository = cities,
+    weatherCacheStore = cacheStore,
+    settingsRepository = settings,
+    cityCatalog = catalog,
+    geocodingDataSourceFactory = { geocodingFactory(it) }
+)
+
+fun TestContainer.settingsViewModel(): SettingsViewModel = SettingsViewModel(
+    settingsRepository = settings,
+    updaterService = updater,
+    foregroundState = foreground
+)

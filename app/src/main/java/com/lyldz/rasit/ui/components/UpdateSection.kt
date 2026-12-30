@@ -44,7 +44,7 @@ internal fun formatUpdateProgress(downloadedBytes: Long, totalBytes: Long): Stri
 
 /**
  * Ayarlar > Güncellemeler: lyldz/rasit GitHub Releases üzerinden denetim, indirme, iptal ve kurulum.
- * İndirme durumu ve Job'ı RasitViewModel'de tutulur; bu bileşen yalnızca görüntüler.
+ * İndirme durumu ve Job'ı SettingsViewModel'de tutulur; bu bileşen yalnızca görüntüler.
  */
 @Composable
 fun UpdateSection(
@@ -59,8 +59,8 @@ fun UpdateSection(
 ) {
     val context = LocalContext.current
     val palette = LocalRasitPalette.current
-    // ON_RESUME her zaman compose olan RasitApp'te ViewModel'e iletilir; tick değişimi burada
-    // kurulum izni durumunun da tazelenmesini sağlar (UpdateSection kaydırma ile disposed olsa bile).
+    // ON_RESUME MainActivity'den SettingsViewModel'e iletilir; tick değişimi burada kurulum
+    // izni durumunun da tazelenmesini sağlar (UpdateSection kaydırma ile disposed olsa bile).
     val canInstall = remember(resumeTick) { context.packageManager.canRequestPackageInstalls() }
     var installPermissionRequested by remember { mutableStateOf(false) }
 

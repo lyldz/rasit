@@ -47,10 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.ui.components.Hairline
 import com.lyldz.rasit.ui.components.LineIcon
 import com.lyldz.rasit.ui.components.LineIconKind
@@ -70,43 +67,52 @@ enum class Tab(val label: String, val icon: LineIconKind) {
 }
 
 @Composable
-fun RasitApp(viewModel: RasitViewModel) {
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
+fun RasitApp(
+    homeViewModel: HomeViewModel,
+    radarViewModel: RadarViewModel,
+    citiesViewModel: CitiesViewModel,
+    settingsViewModel: SettingsViewModel
+) {
+    val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
+    val homeMessage by homeViewModel.message.collectAsStateWithLifecycle()
+    val citiesMessage by citiesViewModel.message.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(homeMessage) {
+        val current = homeMessage
+        if (current != null) {
+            snackbarHostState.showSnackbar(current)
+            homeViewModel.consumeMessage()
+        }
+    }
+    LaunchedEffect(citiesMessage) {
+        val current = citiesMessage
+        if (current != null) {
+            snackbarHostState.showSnackbar(current)
+            citiesViewModel.consumeMessage()
+        }
+    }
     RasitTheme(themeMode = settings.theme) {
-        AppScaffold(viewModel = viewModel, settings = settings)
+        AppScaffold(
+            homeViewModel = homeViewModel,
+            radarViewModel = radarViewModel,
+            citiesViewModel = citiesViewModel,
+            settingsViewModel = settingsViewModel,
+            snackbarHostState = snackbarHostState
+        )
     }
 }
 
 @Composable
-private fun AppScaffold(viewModel: RasitViewModel, settings: Settings) {
+private fun AppScaffold(
+    homeViewModel: HomeViewModel,
+    radarViewModel: RadarViewModel,
+    citiesViewModel: CitiesViewModel,
+    settingsViewModel: SettingsViewModel,
+    snackbarHostState: SnackbarHostState
+) {
     val palette = LocalRasitPalette.current
     val reduced = LocalReducedMotion.current
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
-
-    val home by viewModel.home.collectAsStateWithLifecycle()
-    val cities by viewModel.cities.collectAsStateWithLifecycle()
-    val selectedId by viewModel.selectedCityId.collectAsStateWithLifecycle()
-    val initialized by viewModel.initialized.collectAsStateWithLifecycle()
-    val search by viewModel.search.collectAsStateWithLifecycle()
-    val radar by viewModel.radar.collectAsStateWithLifecycle()
-    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
-    val updateResumeTick by viewModel.updateResumeTick.collectAsStateWithLifecycle()
-    val locationBusy by viewModel.locationBusy.collectAsStateWithLifecycle()
-    val message by viewModel.message.collectAsStateWithLifecycle()
-
-    val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(message) {
-        val current = message
-        if (current != null) {
-            snackbarHostState.showSnackbar(current)
-            viewModel.consumeMessage()
-        }
-    }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        // UpdateSection LazyColumn içinde dispose olabildiği için kurulum/izin dönüşü burada ele alınır.
-        viewModel.onUpdateResume()
-        viewModel.refreshIfStale()
-    }
     BackHandler(enabled = tab != Tab.HOME) {
         tab = Tab.HOME
     }
@@ -156,57 +162,23 @@ private fun AppScaffold(viewModel: RasitViewModel, settings: Settings) {
                         label = "tab-content"
                     ) { targetTab ->
                         when (targetTab) {
-                            Tab.HOME -> HomeScreen(
-                                state = home,
-                                settings = settings,
-                                cities = cities,
-                                selectedCityId = selectedId,
-                                onRefresh = { viewModel.refreshHome() },
-                                onSelectCity = { viewModel.selectCity(it) },
+                            Tab.HOME -> HomeRoute(
+                                homeViewModel = homeViewModel,
+                                citiesViewModel = citiesViewModel,
                                 onOpenCities = { tab = Tab.CITIES },
                                 onOpenSettings = { tab = Tab.SETTINGS },
-                                initialized = initialized,
                                 wideContent = wideHome
                             )
-                            Tab.RADAR -> RadarScreen(
-                                state = radar,
-                                city = home.city ?: cities.firstOrNull { it.id == selectedId } ?: cities.firstOrNull(),
-                                tileSource = viewModel.radarTileSource,
-                                onLoad = { viewModel.loadRadar() },
-                                onRetry = { viewModel.loadRadar(force = true) },
-                                onSelectFrame = { viewModel.selectRadarFrame(it) },
-                                onTogglePlay = { viewModel.toggleRadarPlayback() },
-                                onAdvance = { viewModel.advanceRadarFrame() },
-                                onPause = { viewModel.pauseRadar() }
-                            )
-                            Tab.CITIES -> CitiesScreen(
-                                cities = cities,
-                                selectedCityId = selectedId,
-                                search = search,
-                                locationBusy = locationBusy,
-                                geoEnabled = settings.geoEnabled,
-                                onQueryChange = { viewModel.onSearchQueryChange(it) },
-                                onAddCity = { viewModel.addCity(it) },
-                                onSelectCity = {
-                                    viewModel.selectCity(it.id)
-                                    tab = Tab.HOME
-                                },
-                                onDeleteCity = { viewModel.removeCity(it) },
-                                onMoveCity = { city, delta -> viewModel.moveCity(city.id, delta) },
-                                onUseLocation = { viewModel.useCurrentLocation() },
-                                onLocationDenied = { viewModel.onLocationPermissionDenied() },
+                            Tab.RADAR -> RadarRoute(radarViewModel)
+                            Tab.CITIES -> CitiesRoute(
+                                citiesViewModel = citiesViewModel,
+                                homeViewModel = homeViewModel,
+                                onCitySelected = { tab = Tab.HOME },
                                 onOpenSettings = { tab = Tab.SETTINGS }
                             )
-                            Tab.SETTINGS -> SettingsScreen(
-                                settings = settings,
-                                onUpdate = { viewModel.updateSettings(it) },
-                                onLiveRefresh = { viewModel.syncLiveNotification() },
-                                updateState = updateState,
-                                updateResumeTick = updateResumeTick,
-                                onCheckUpdates = { viewModel.checkForUpdates() },
-                                onDownloadUpdate = { viewModel.startUpdateDownload(it) },
-                                onCancelUpdateDownload = { viewModel.cancelUpdateDownload() },
-                                onInstallReady = { viewModel.installReadyUpdate() }
+                            Tab.SETTINGS -> SettingsRoute(
+                                settingsViewModel = settingsViewModel,
+                                onLiveRefresh = homeViewModel::syncLiveNotification
                             )
                         }
                     }
@@ -214,6 +186,110 @@ private fun AppScaffold(viewModel: RasitViewModel, settings: Settings) {
             }
         }
     }
+}
+
+/** Ana Sayfa rotası yalnızca kendi HomeViewModel state'ini toplar. */
+@Composable
+private fun HomeRoute(
+    homeViewModel: HomeViewModel,
+    citiesViewModel: CitiesViewModel,
+    onOpenCities: () -> Unit,
+    onOpenSettings: () -> Unit,
+    wideContent: Boolean
+) {
+    val home by homeViewModel.home.collectAsStateWithLifecycle()
+    val settings by homeViewModel.settings.collectAsStateWithLifecycle()
+    val cities by homeViewModel.cities.collectAsStateWithLifecycle()
+    val selectedId by homeViewModel.selectedCityId.collectAsStateWithLifecycle()
+    val initialized by homeViewModel.initialized.collectAsStateWithLifecycle()
+    HomeScreen(
+        state = home,
+        settings = settings,
+        cities = cities,
+        selectedCityId = selectedId,
+        onRefresh = { homeViewModel.refreshHome() },
+        onSelectCity = citiesViewModel::selectCity,
+        onOpenCities = onOpenCities,
+        onOpenSettings = onOpenSettings,
+        initialized = initialized,
+        wideContent = wideContent
+    )
+}
+
+/** Radar rotası yalnızca kendi RadarViewModel state'ini toplar. */
+@Composable
+private fun RadarRoute(radarViewModel: RadarViewModel) {
+    val state by radarViewModel.radar.collectAsStateWithLifecycle()
+    val city by radarViewModel.city.collectAsStateWithLifecycle()
+    RadarScreen(
+        state = state,
+        city = city,
+        tileSource = radarViewModel.tileSource,
+        onLoad = { radarViewModel.loadRadar() },
+        onRetry = { radarViewModel.loadRadar(force = true) },
+        onSelectFrame = radarViewModel::selectRadarFrame,
+        onTogglePlay = radarViewModel::toggleRadarPlayback,
+        onAdvance = radarViewModel::advanceRadarFrame,
+        onPause = radarViewModel::pauseRadar
+    )
+}
+
+/**
+ * Şehirler rotası kendi CitiesViewModel state'ini toplar; GPS isteği HomeViewModel'de
+ * olduğu için yalnız locationBusy ve iki callback HomeViewModel'dan alınır.
+ */
+@Composable
+private fun CitiesRoute(
+    citiesViewModel: CitiesViewModel,
+    homeViewModel: HomeViewModel,
+    onCitySelected: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val cities by citiesViewModel.cities.collectAsStateWithLifecycle()
+    val selectedId by citiesViewModel.selectedCityId.collectAsStateWithLifecycle()
+    val search by citiesViewModel.search.collectAsStateWithLifecycle()
+    val locationBusy by homeViewModel.locationBusy.collectAsStateWithLifecycle()
+    val geoEnabled by citiesViewModel.geoEnabled.collectAsStateWithLifecycle()
+    CitiesScreen(
+        cities = cities,
+        selectedCityId = selectedId,
+        search = search,
+        locationBusy = locationBusy,
+        geoEnabled = geoEnabled,
+        onQueryChange = citiesViewModel::onSearchQueryChange,
+        onAddCity = citiesViewModel::addCity,
+        onSelectCity = {
+            citiesViewModel.selectCity(it.id)
+            onCitySelected()
+        },
+        onDeleteCity = citiesViewModel::removeCity,
+        onMoveCity = { city, delta -> citiesViewModel.moveCity(city.id, delta) },
+        onUseLocation = homeViewModel::useCurrentLocation,
+        onLocationDenied = homeViewModel::onLocationPermissionDenied,
+        onOpenSettings = onOpenSettings
+    )
+}
+
+/** Ayarlar rotası yalnızca kendi SettingsViewModel state'ini toplar. */
+@Composable
+private fun SettingsRoute(
+    settingsViewModel: SettingsViewModel,
+    onLiveRefresh: () -> Unit
+) {
+    val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
+    val updateState by settingsViewModel.updateState.collectAsStateWithLifecycle()
+    val updateResumeTick by settingsViewModel.updateResumeTick.collectAsStateWithLifecycle()
+    SettingsScreen(
+        settings = settings,
+        onUpdate = settingsViewModel::updateSettings,
+        onLiveRefresh = onLiveRefresh,
+        updateState = updateState,
+        updateResumeTick = updateResumeTick,
+        onCheckUpdates = settingsViewModel::checkForUpdates,
+        onDownloadUpdate = settingsViewModel::startUpdateDownload,
+        onCancelUpdateDownload = settingsViewModel::cancelUpdateDownload,
+        onInstallReady = settingsViewModel::installReadyUpdate
+    )
 }
 
 @Composable
