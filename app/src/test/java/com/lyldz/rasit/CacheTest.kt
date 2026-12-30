@@ -53,7 +53,8 @@ class CacheTest {
                 windSpeedKmh = 8.2,
                 windGustsKmh = 16.2,
                 isDay = true,
-                pressureHpa = 1016.4
+                pressureHpa = 1016.4,
+                apparentTemperatureC = 5.8
             )
         ),
         daily = listOf(
@@ -141,6 +142,7 @@ class CacheTest {
         assertEquals(cached.forecast.current.temperatureC, decoded.forecast.current.temperatureC, 0.001)
         assertEquals(1, decoded.forecast.hourly.size)
         assertEquals(1016.4, decoded.forecast.hourly[0].pressureHpa!!, 0.001)
+        assertEquals(5.8, decoded.forecast.hourly[0].apparentTemperatureC!!, 0.001)
         assertEquals(1, decoded.forecast.daily.size)
 
         assertNull(WeatherCacheCodec.decode(null))
@@ -324,6 +326,116 @@ class CacheTest {
         try {
             WeatherCacheCodec.encode(nonFinite)
             org.junit.Assert.fail("Sonlu olmayan minutely_15 değeri kodlanmamalıydı")
+        } catch (_: IllegalArgumentException) {
+            // beklenen
+        }
+    }
+
+    @Test
+    fun cacheCodec_handlesLegacyMissingApparentAndSanitizesInvalidHourlyApparent() {
+        // Eski önbellek: saatlik satırlarda apparentTemperatureC yok -> null ("veri yok").
+        // Güncel hissedilen değer (6) saatlik satırlara taşınmaz; diğer alanlar korunur.
+        val oldRaw = """
+            {"v":1,"fetchedAt":100,"forecast":{
+              "timezone":"Europe/Istanbul","utcOffsetSeconds":10800,"fetchedAt":100,
+              "latitude":41.0,"longitude":29.0,
+              "current":{"time":"2026-12-29T08:30","temperatureC":7,"apparentTemperatureC":6,
+                "precipitationMm":0,"weatherCode":3,"windSpeedKmh":0,"isDay":true},
+              "hourly":[
+                {"time":"2026-12-29T05:00","temperatureC":6.0,"precipitationProbability":40,
+                 "precipitationMm":0.1,"weatherCode":61,"isDay":true,"pressureHpa":1014.5},
+                {"time":"2026-12-29T08:00","temperatureC":7.0,"precipitationProbability":50,
+                 "precipitationMm":0.2,"weatherCode":61,"isDay":true}
+              ],
+              "daily":[]}}
+        """.trimIndent()
+        val oldDecoded = WeatherCacheCodec.decode(oldRaw)
+        assertNotNull(oldDecoded)
+        val oldForecast = oldDecoded!!.forecast
+        assertEquals(2, oldForecast.hourly.size)
+        assertEquals("2026-12-29T05:00", oldForecast.hourly[0].time)
+        assertEquals("2026-12-29T08:00", oldForecast.hourly[1].time)
+        assertNull(oldForecast.hourly[0].apparentTemperatureC)
+        assertNull(oldForecast.hourly[1].apparentTemperatureC)
+        assertEquals(1014.5, oldForecast.hourly[0].pressureHpa!!, 0.001)
+        assertEquals(7.0, oldForecast.hourly[1].temperatureC!!, 0.001)
+        assertEquals(6.0, oldForecast.current.apparentTemperatureC, 0.001)
+
+        // null, 1e999, yanlış tip ve eksik anahtar satırı düşürmez veya indeksi kaydırmaz.
+        val corruptRaw = """
+            {"v":1,"fetchedAt":100,"forecast":{
+              "timezone":"Europe/Istanbul","utcOffsetSeconds":10800,"fetchedAt":100,
+              "latitude":41.0,"longitude":29.0,
+              "current":{"time":"2026-12-29T08:30","temperatureC":7,"apparentTemperatureC":6,
+                "precipitationMm":0,"weatherCode":3,"windSpeedKmh":0,"isDay":true},
+              "hourly":[
+                {"time":"2026-12-29T05:00","temperatureC":6.0,"apparentTemperatureC":3.5,"isDay":true},
+                {"time":"2026-12-29T06:00","temperatureC":6.5,"apparentTemperatureC":null,"isDay":true},
+                {"time":"2026-12-29T07:00","temperatureC":6.8,"apparentTemperatureC":1e999,"isDay":true},
+                {"time":"2026-12-29T08:00","temperatureC":7.0,"apparentTemperatureC":"4.0","isDay":true},
+                {"time":"2026-12-29T09:00","temperatureC":7.5,"isDay":true}
+              ],
+              "daily":[]}}
+        """.trimIndent()
+        val corruptDecoded = WeatherCacheCodec.decode(corruptRaw)
+        assertNotNull(corruptDecoded)
+        val corruptHourly = corruptDecoded!!.forecast.hourly
+        assertEquals(5, corruptHourly.size)
+        assertEquals(
+            listOf(
+                "2026-12-29T05:00", "2026-12-29T06:00", "2026-12-29T07:00",
+                "2026-12-29T08:00", "2026-12-29T09:00"
+            ),
+            corruptHourly.map { it.time }
+        )
+        assertEquals(3.5, corruptHourly[0].apparentTemperatureC!!, 0.001)
+        assertNull(corruptHourly[1].apparentTemperatureC)
+        assertNull(corruptHourly[2].apparentTemperatureC)
+        assertNull(corruptHourly[3].apparentTemperatureC)
+        assertNull(corruptHourly[4].apparentTemperatureC)
+        assertEquals(listOf(6.0, 6.5, 6.8, 7.0, 7.5), corruptHourly.map { it.temperatureC })
+        assertEquals(6.0, corruptDecoded.forecast.current.apparentTemperatureC, 0.001)
+
+        // Null hissedilen değer round-trip'te korunur ve diğer saatlik alanları bozmaz.
+        val nullableForecast = sampleForecast(222L).copy(
+            hourly = listOf(
+                HourlyPoint(
+                    time = "2026-12-29T08:00",
+                    temperatureC = 6.5,
+                    precipitationProbability = 45,
+                    precipitationMm = 0.1,
+                    weatherCode = 61,
+                    uvIndex = 0.4,
+                    humidityPercent = 86,
+                    windSpeedKmh = 8.2,
+                    windGustsKmh = 16.2,
+                    isDay = true,
+                    pressureHpa = 1016.4,
+                    apparentTemperatureC = null
+                )
+            )
+        )
+        val decodedNullable = WeatherCacheCodec.decode(
+            WeatherCacheCodec.encode(CachedWeather(nullableForecast, null, 222L))
+        )
+        assertNotNull(decodedNullable)
+        assertNull(decodedNullable!!.forecast.hourly[0].apparentTemperatureC)
+        assertEquals(1016.4, decodedNullable.forecast.hourly[0].pressureHpa!!, 0.001)
+        assertEquals(6.5, decodedNullable.forecast.hourly[0].temperatureC!!, 0.001)
+
+        // Sonlu olmayan hissedilen değer kodlanamaz (diğer alanlarla aynı sözleşme).
+        val nonFinite = CachedWeather(
+            forecast = sampleForecast(1L).copy(
+                hourly = sampleForecast(1L).hourly.map {
+                    it.copy(apparentTemperatureC = Double.POSITIVE_INFINITY)
+                }
+            ),
+            airQuality = null,
+            fetchedAt = 1L
+        )
+        try {
+            WeatherCacheCodec.encode(nonFinite)
+            org.junit.Assert.fail("Sonlu olmayan saatlik hissedilen sıcaklık kodlanmamalıydı")
         } catch (_: IllegalArgumentException) {
             // beklenen
         }

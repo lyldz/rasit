@@ -109,7 +109,7 @@ class OpenMeteoWeatherDataSource(
                 "wind_direction_10m,is_day,dew_point_2m"
 
         const val HOURLY_FIELDS =
-            "temperature_2m,precipitation_probability,precipitation,weather_code," +
+            "temperature_2m,apparent_temperature,precipitation_probability,precipitation,weather_code," +
                 "uv_index,relative_humidity_2m,wind_speed_10m,wind_gusts_10m,is_day," +
                 "pressure_msl"
 

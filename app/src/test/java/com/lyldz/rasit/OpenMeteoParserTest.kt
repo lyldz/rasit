@@ -43,6 +43,7 @@ class OpenMeteoParserTest {
           "hourly": {
             "time": ["2026-12-29T07:00", "2026-12-29T08:00", "2026-12-29T09:00", "2026-12-29T10:00", "2026-12-29T11:00"],
             "temperature_2m": [5.0, 6.5, 7.2, 8.1, 9.0],
+            "apparent_temperature": [2.0, 4.5, 5.8, 6.9, 8.0],
             "precipitation_probability": [10, 45, 75, 80, 30],
             "precipitation": [0.0, 0.1, 1.2, 2.4, 0.4],
             "weather_code": [3, 61, 63, 65, 80],
@@ -120,7 +121,11 @@ class OpenMeteoParserTest {
         assertEquals(1.1, third.uvIndex!!, 0.001)
         assertEquals(22.0, third.windGustsKmh!!, 0.001)
         assertEquals(1016.4, third.pressureHpa!!, 0.001)
+        assertEquals(5.8, third.apparentTemperatureC!!, 0.001)
         assertEquals(1015.2, forecast.hourly[0].pressureHpa!!, 0.001)
+        assertEquals(2.0, forecast.hourly[0].apparentTemperatureC!!, 0.001)
+        // Güncel hissedilen (4.5) saatlik satırlara taşınmaz; saatlik kendi değerini taşır.
+        assertEquals(4.5, forecast.current.apparentTemperatureC, 0.001)
         assertTrue(third.isDay)
         assertFalse(forecast.hourly[0].isDay)
 
@@ -170,6 +175,7 @@ class OpenMeteoParserTest {
         assertEquals(1, forecast.hourly.size)
         assertEquals(3.5, forecast.hourly[0].temperatureC!!, 0.001)
         assertNull(forecast.hourly[0].pressureHpa)
+        assertNull(forecast.hourly[0].apparentTemperatureC)
         assertEquals(1, forecast.daily.size)
         assertNull(forecast.daily[0].weatherCode)
         assertNull(forecast.daily[0].sunrise)
@@ -241,6 +247,108 @@ class OpenMeteoParserTest {
         assertEquals(1012.0, shortForecast.hourly[1].pressureHpa!!, 0.001)
         assertNull(shortForecast.hourly[2].pressureHpa)
         assertEquals(8.0, shortForecast.hourly[2].temperatureC!!, 0.001)
+    }
+
+    @Test
+    fun parseForecast_keepsHourlyIndicesWhenApparentTemperatureMissingShortNullOrInvalid() {
+        val corruptJson = """
+            {
+              "timezone": "Europe/Istanbul",
+              "utc_offset_seconds": 10800,
+              "current": {
+                "time": "2026-12-29T11:30",
+                "temperature_2m": 9.0,
+                "apparent_temperature": 4.5,
+                "weather_code": 3
+              },
+              "hourly": {
+                "time": [
+                  "2026-12-29T08:00", "2026-12-29T09:00",
+                  "2026-12-29T10:00", "2026-12-29T11:00"
+                ],
+                "temperature_2m": [6.0, 7.0, 8.0, 9.0],
+                "weather_code": [3, 61, 3, 2],
+                "apparent_temperature": [3.0, null, 1e999, "5.0"]
+              },
+              "daily": {
+                "time": ["2026-12-29"],
+                "temperature_2m_max": [10.0],
+                "temperature_2m_min": [5.0]
+              }
+            }
+        """.trimIndent()
+        val forecast = OpenMeteoParser.parseForecast(corruptJson, 10L)
+        assertEquals(4, forecast.hourly.size)
+        assertEquals(
+            listOf("2026-12-29T08:00", "2026-12-29T09:00", "2026-12-29T10:00", "2026-12-29T11:00"),
+            forecast.hourly.map { it.time }
+        )
+        // null, non-finite, yanlış tip ve eksik değerler satırı düşürmez veya indeksi kaydırmaz.
+        assertEquals(3.0, forecast.hourly[0].apparentTemperatureC!!, 0.001)
+        assertNull(forecast.hourly[1].apparentTemperatureC)
+        assertNull(forecast.hourly[2].apparentTemperatureC)
+        assertNull(forecast.hourly[3].apparentTemperatureC)
+        // Güncel hissedilen sıcaklık eksik saatlere asla kopyalanmaz.
+        assertEquals(4.5, forecast.current.apparentTemperatureC, 0.001)
+        assertEquals(listOf(6.0, 7.0, 8.0, 9.0), forecast.hourly.map { it.temperatureC })
+
+        // Saatlik dizi kısaysa kalan indeksler "veri yok" olur; satırlar korunur.
+        val shortArrayJson = """
+            {
+              "timezone": "Europe/Istanbul",
+              "current": {"time": "2026-12-29T10:30", "temperature_2m": 8.0, "weather_code": 3},
+              "hourly": {
+                "time": ["2026-12-29T08:00", "2026-12-29T09:00", "2026-12-29T10:00"],
+                "temperature_2m": [6.0, 7.0, 8.0],
+                "weather_code": [3, 3, 2],
+                "apparent_temperature": [3.1, 3.2]
+              },
+              "daily": {
+                "time": ["2026-12-29"],
+                "temperature_2m_max": [10.0],
+                "temperature_2m_min": [5.0]
+              }
+            }
+        """.trimIndent()
+        val shortForecast = OpenMeteoParser.parseForecast(shortArrayJson, 11L)
+        assertEquals(3, shortForecast.hourly.size)
+        assertEquals(3.1, shortForecast.hourly[0].apparentTemperatureC!!, 0.001)
+        assertEquals(3.2, shortForecast.hourly[1].apparentTemperatureC!!, 0.001)
+        assertNull(shortForecast.hourly[2].apparentTemperatureC)
+        assertEquals(8.0, shortForecast.hourly[2].temperatureC!!, 0.001)
+
+        // Alan hiç yoksa veya yanlış tipteyse tüm saatlerde null kalır.
+        val missingOrWrongType = """
+            {
+              "timezone": "Europe/Istanbul",
+              "utc_offset_seconds": 10800,
+              "current": {"time": "2026-12-29T09:30", "temperature_2m": 7.0, "weather_code": 3},
+              "hourly": {
+                "time": ["2026-12-29T08:00", "2026-12-29T09:00"],
+                "temperature_2m": [6.0, 7.0],
+                "weather_code": [3, 3]
+              },
+              "daily": {
+                "time": ["2026-12-29"],
+                "temperature_2m_max": [10.0],
+                "temperature_2m_min": [5.0]
+              }
+            }
+        """.trimIndent()
+        val missingForecast = OpenMeteoParser.parseForecast(missingOrWrongType, 12L)
+        assertEquals(2, missingForecast.hourly.size)
+        assertTrue(missingForecast.hourly.all { it.apparentTemperatureC == null })
+
+        val wrongTypeForecast = OpenMeteoParser.parseForecast(
+            missingOrWrongType.replace(
+                "\"weather_code\": [3, 3]",
+                "\"weather_code\": [3, 3],\n                \"apparent_temperature\": \"bozuk\""
+            ),
+            13L
+        )
+        assertEquals(2, wrongTypeForecast.hourly.size)
+        assertTrue(wrongTypeForecast.hourly.all { it.apparentTemperatureC == null })
+        assertEquals(6.0, wrongTypeForecast.hourly[0].temperatureC!!, 0.001)
     }
 
     @Test
@@ -520,12 +628,14 @@ class OpenMeteoParserTest {
         assertTrue(forecastUrl.contains("models=best_match"))
         assertTrue(forecastUrl.contains("current=temperature_2m"))
         assertTrue(forecastUrl.contains("hourly=temperature_2m"))
+        assertTrue(forecastUrl.contains("apparent_temperature"))
         assertTrue(forecastUrl.contains("pressure_msl"))
         assertTrue(forecastUrl.contains("daily=weather_code"))
         assertTrue(forecastUrl.contains("minutely_15=precipitation,precipitation_probability,weather_code"))
         assertTrue(forecastUrl.contains("forecast_days=10"))
         assertTrue(forecastUrl.contains("past_hours=3"))
         assertTrue(OpenMeteoWeatherDataSource.HOURLY_FIELDS.contains("pressure_msl"))
+        assertTrue(OpenMeteoWeatherDataSource.HOURLY_FIELDS.contains("apparent_temperature"))
         val noMinutelyUrl = defaultSource.buildForecastUrl(41.0082, 28.9784, includeMinutely15 = false)
         assertFalse(noMinutelyUrl.contains("minutely_15"))
         assertFalse(noMinutelyUrl.contains("minutely15"))

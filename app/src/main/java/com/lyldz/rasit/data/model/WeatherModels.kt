@@ -133,7 +133,13 @@ data class HourlyPoint(
      * model bu alanı sağlamadığında `null` ("veri yok") olur; diğer saatlik
      * alanların indeksini kaydırmamak için saat satırı yine korunur.
      */
-    val pressureHpa: Double? = null
+    val pressureHpa: Double? = null,
+    /**
+     * Saatlik hissedilen sıcaklık (°C). Eski önbelleklerde, model bu alanı
+     * sağlamadığında veya değer geçersizse `null` ("veri yok") olur. Asla
+     * [CurrentWeather.apparentTemperatureC] değerinden türetilmez.
+     */
+    val apparentTemperatureC: Double? = null
 )
 
 data class DailyPoint(
