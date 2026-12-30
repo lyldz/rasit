@@ -5,7 +5,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appVersion = "0.1.2"
+val appVersion = "0.1.3"
 val (major, minor, patch) = appVersion.split(".").map { it.toInt() }
 
 val releaseKeystorePath = System.getenv("KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
