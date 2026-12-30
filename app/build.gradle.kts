@@ -6,7 +6,7 @@ plugins {
     alias(libs.plugins.roborazzi)
 }
 
-val appVersion = "0.1.3"
+val appVersion = "0.1.4"
 val (major, minor, patch) = appVersion.split(".").map { it.toInt() }
 
 val releaseKeystorePath = System.getenv("KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
