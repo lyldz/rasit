@@ -16,7 +16,7 @@ Sade, reklamsız, Türkçe hava durumu uygulaması (`com.lyldz.rasit`).
 
 ## İndirme / Kurulum
 
-- Güncel sürümü [GitHub Releases](https://github.com/lyldz/rasit/releases/latest) sayfasından indirebilirsiniz (`app-release.apk` ve `app-release.apk.sha256`).
+- Güncel sürümü [GitHub Releases](https://github.com/lyldz/rasit/releases/latest) sayfasından indirebilirsiniz: `app-arm64-v8a-release.apk` (64-bit ARM), `app-armeabi-v7a-release.apk` (32-bit ARM) veya tüm ABI'lar için `app-universal-release.apk` ve ilgili `.sha256` dosyası.
 - **Sürüm geçişi notu:** `v0.1.0` ve `v0.1.1` debug imzalı sürümlerden normal imzalı sürüme (`v0.1.2` ve sonrası) geçerken imza farkı nedeniyle uygulamayı **bir kez kaldırıp** yeni APK'yı yeniden kurmanız gerekir. Sonraki güncellemeler uygulama içi güncelleyiciyle yapılabilir.
 
 ## Derleme ve Test
@@ -31,7 +31,7 @@ Ortamda JDK 17+ (JDK 21) ve Android SDK (`ANDROID_HOME`) gerekir. Proje Gradle 9
 - **SDK sürümleri:** `compileSdk` = API 37.1 (`release(37) { minorApiLevel = 1 }`), `targetSdk` = 37, `minSdk` = 31.
   Android 17 platformu SDK deposunda `platforms;android-37` adıyla yer almaz; `platforms;android-37.0`, `37.1` ve `37.2` olarak dağıtılır. Bu nedenle derleme, kurulu olan `platforms;android-37.1` üzerinden yapılır.
 - **Release:** `isMinifyEnabled = true`, `isShrinkResources = true` (R8). Yerel derlemede imzalama anahtarı yoksa çıktı imzasız APK'dır. İmzalama için `KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` ortam değişkenleri kullanılabilir.
-- **İmzalı release akışı:** `v*` etiketi push edildiğinde `.github/workflows/release.yml` çalışır; JDK 21 ve Android 37.1 SDK ile `assembleRelease` derler, `apksigner` (sertifika DN + SHA-256) ve `aapt2` (paket adı, `versionName`, `versionCode`, debuggable değil) doğrulaması yapar, `app-release.apk` + `app-release.apk.sha256` dosyalarını normal (ön sürüm olmayan) GitHub Release olarak yayınlar. Gerekli GitHub Secrets: `KEYSTORE_B64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
+- **İmzalı release akışı:** `v*` etiketi push edildiğinde `.github/workflows/release.yml` çalışır; JDK 21 ve Android 37.1 SDK ile `assembleRelease` derler, ABI split varyantlarının (`app-arm64-v8a-release.apk`, `app-armeabi-v7a-release.apk`, `app-universal-release.apk`) her biri için `apksigner` (sertifika DN + SHA-256) ve `aapt2` (paket adı, `versionName`, `versionCode`, debuggable değil) doğrulaması yapar, ayrı `.sha256` dosyalarını üretir ve tüm APK + `.sha256` dosyalarını normal (ön sürüm olmayan) GitHub Release olarak yayınlar. Gerekli GitHub Secrets: `KEYSTORE_B64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
 
 ## Mimari (özet)
 
@@ -51,5 +51,5 @@ Ortamda JDK 17+ (JDK 21) ve Android SDK (`ANDROID_HOME`) gerekir. Proje Gradle 9
 - **Glance tabular-nums:** Glance 1.1.1 `TextStyle` doğrudan `fontFeatureSettings` sunmadığı için widget'lardaki sayısal metinler kaymayan rakamlar sağlamak üzere monospace aile ile çizilir.
 - **RainViewer:** Kamu API'si kişisel kullanım içindir (ticari kullanım kapalı); kaynak atfı radar ekranında ve Ayarlar'da gösterilir.
 - **Radar altlığı:** Açık temada OpenFreeMap `positron`, koyu temada OpenFreeMap `dark` stilini kullanır.
-- **Release boyutu:** APK'nın büyük kısmı MapLibre'nin dört ABI için yerel kütüphaneleridir.
+- **Release boyutu:** APK'nın büyük kısmı MapLibre'nin yerel kütüphaneleridir; ABI split sayesinde `arm64-v8a` ve `armeabi-v7a` APK'ları yalnızca kendi mimarilerini içerir, universal APK tüm ABI'ları korur.
 - **Emülatör:** Geliştirme sunucusunda KVM bulunmadığından emülatörde çalıştırma doğrulaması yapılmamıştır; birim testleri ve derleme doğrulanmıştır.

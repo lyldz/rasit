@@ -79,14 +79,10 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-      - name: APK imzasını ve sürümünü doğrula
+      - name: APK varyantlarını doğrula
         run: |
           set -euo pipefail
-          APK="app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$APK" ]; then
-            echo "::error::Release APK üretilmedi: $APK"
-            exit 1
-          fi
+          APK_DIR="app/build/outputs/apk/release"
 
           BUILD_TOOLS="$ANDROID_HOME/build-tools/36.1.0"
           APKSIGNER="$BUILD_TOOLS/apksigner"
@@ -106,70 +102,137 @@ jobs:
             exit 1
           fi
 
-          echo "== apksigner verify --print-certs =="
-          CERT_OUT="$("$APKSIGNER" verify --print-certs "$APK")"
-          printf '%s\n' "$CERT_OUT"
-          DN="$(printf '%s\n' "$CERT_OUT" | sed -n 's/^Signer #1 certificate DN: //p' | head -1)"
-          SHA256_RAW="$(printf '%s\n' "$CERT_OUT" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1)"
-          SHA256="$(printf '%s' "$SHA256_RAW" | tr -d ':' | tr '[:lower:]' '[:upper:]' | sed 's/../&:/g;s/:$//')"
-          if [ -z "$DN" ] || [ -z "$SHA256" ]; then
-            echo "::error::İmza sertifikası bilgisi okunamadı."
-            exit 1
-          fi
-          EXPECTED_DN="CN=Rasıt"
-          EXPECTED_SHA256="ED:3B:11:9D:78:0C:66:E4:0D:11:E5:50:88:2A:ED:83:68:E4:3F:72:3C:AB:7B:BD:67:B6:DB:01:10:66:AA:FD"
-          if [ "$DN" != "$EXPECTED_DN" ]; then
-            echo "::error::Beklenmeyen sertifika DN: $DN"
-            exit 1
-          fi
-          if [ "$SHA256" != "$EXPECTED_SHA256" ]; then
-            echo "::error::Beklenmeyen sertifika SHA-256: $SHA256"
-            exit 1
-          fi
-          if "$APKSIGNER" verify --verbose "$APK" | grep -qE 'Verified using v[1234] scheme.*true'; then
-            echo "APK imzası doğrulandı: DN=$DN SHA-256=$SHA256"
-          else
-            echo "::error::APK imza şeması doğrulanamadı."
-            exit 1
-          fi
-
-          echo "== aapt2 dump badging =="
-          BADGING="$("$AAPT2" dump badging "$APK")"
-          printf '%s\n' "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:)" || true
-          PKG_NAME="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)"
-          VERSION_NAME="$(printf '%s\n' "$BADGING" | sed -n "s/.* versionName='\([^']*\)'.*/\1/p" | head -1)"
-          VERSION_CODE="$(printf '%s\n' "$BADGING" | sed -n "s/.* versionCode='\([^']*\)'.*/\1/p" | head -1)"
           TAG_VERSION="${GITHUB_REF_NAME#v}"
           if ! [[ "$TAG_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Etiket adı vX.Y.Z biçiminde değil: $GITHUB_REF_NAME"
             exit 1
           fi
           EXPECTED_CODE="$(awk -F. '{printf "%d", $1 * 10000 + $2 * 100 + $3}' <<< "$TAG_VERSION")"
-          if [ "$PKG_NAME" != "com.lyldz.rasit" ]; then
-            echo "::error::Paket adı beklenenle uyuşmuyor: $PKG_NAME"
-            exit 1
-          fi
-          if [ "$VERSION_NAME" != "$TAG_VERSION" ]; then
-            echo "::error::Etiket ($GITHUB_REF_NAME) ile versionName ($VERSION_NAME) uyuşmuyor."
-            exit 1
-          fi
-          if [ "$VERSION_CODE" != "$EXPECTED_CODE" ]; then
-            echo "::error::versionCode ($VERSION_CODE) beklenen $EXPECTED_CODE ile uyuşmuyor."
-            exit 1
-          fi
-          if printf '%s\n' "$BADGING" | grep -q "application-debuggable"; then
-            echo "::error::Release APK debuggable olmamalı."
-            exit 1
-          fi
-          echo "APK doğrulandı: package=$PKG_NAME versionName=$VERSION_NAME versionCode=$VERSION_CODE debuggable=no"
+          EXPECTED_DN="CN=Rasıt"
+          EXPECTED_SHA256="ED:3B:11:9D:78:0C:66:E4:0D:11:E5:50:88:2A:ED:83:68:E4:3F:72:3C:AB:7B:BD:67:B6:DB:01:10:66:AA:FD"
+          EXPECTED_APKS=(
+            "app-arm64-v8a-release.apk"
+            "app-armeabi-v7a-release.apk"
+            "app-universal-release.apk"
+          )
 
-      - name: SHA-256 dosyası üret
+          shopt -s nullglob
+          PRODUCED_APKS=("$APK_DIR"/*.apk)
+          if [ "${#PRODUCED_APKS[@]}" -eq 0 ]; then
+            echo "::error::Release APK üretilmedi: $APK_DIR"
+            exit 1
+          fi
+          for expected in "${EXPECTED_APKS[@]}"; do
+            if [ ! -f "$APK_DIR/$expected" ]; then
+              echo "::error::Beklenen release APK üretilmedi: $expected"
+              exit 1
+            fi
+          done
+          for APK in "${PRODUCED_APKS[@]}"; do
+            apk_name="$(basename "$APK")"
+            found=0
+            for expected in "${EXPECTED_APKS[@]}"; do
+              if [ "$apk_name" = "$expected" ]; then
+                found=1
+              fi
+            done
+            if [ "$found" -ne 1 ]; then
+              echo "::error::Beklenmeyen release APK dosyası: $apk_name (beklenen: ${EXPECTED_APKS[*]})"
+              exit 1
+            fi
+          done
+
+          for apk_name in "${EXPECTED_APKS[@]}"; do
+            APK="$APK_DIR/$apk_name"
+            echo "== $apk_name: apksigner verify --print-certs =="
+            CERT_OUT="$("$APKSIGNER" verify --print-certs "$APK")"
+            printf '%s\n' "$CERT_OUT"
+            DN="$(printf '%s\n' "$CERT_OUT" | sed -n 's/^Signer #1 certificate DN: //p' | head -1)"
+            SHA256_RAW="$(printf '%s\n' "$CERT_OUT" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1)"
+            SHA256="$(printf '%s' "$SHA256_RAW" | tr -d ':' | tr '[:lower:]' '[:upper:]' | sed 's/../&:/g;s/:$//')"
+            if [ -z "$DN" ] || [ -z "$SHA256" ]; then
+              echo "::error::$apk_name için imza sertifikası bilgisi okunamadı."
+              exit 1
+            fi
+            if [ "$DN" != "$EXPECTED_DN" ]; then
+              echo "::error::$apk_name için beklenmeyen sertifika DN: $DN"
+              exit 1
+            fi
+            if [ "$SHA256" != "$EXPECTED_SHA256" ]; then
+              echo "::error::$apk_name için beklenmeyen sertifika SHA-256: $SHA256"
+              exit 1
+            fi
+            if "$APKSIGNER" verify --verbose "$APK" | grep -qE 'Verified using v[1234] scheme.*true'; then
+              echo "$apk_name imzası doğrulandı: DN=$DN SHA-256=$SHA256"
+            else
+              echo "::error::$apk_name için APK imza şeması doğrulanamadı."
+              exit 1
+            fi
+
+            echo "== $apk_name: aapt2 dump badging =="
+            BADGING="$("$AAPT2" dump badging "$APK")"
+            printf '%s\n' "$BADGING" | grep -E "^(package:|sdkVersion:|targetSdkVersion:)" || true
+            PKG_NAME="$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)"
+            VERSION_NAME="$(printf '%s\n' "$BADGING" | sed -n "s/.* versionName='\([^']*\)'.*/\1/p" | head -1)"
+            VERSION_CODE="$(printf '%s\n' "$BADGING" | sed -n "s/.* versionCode='\([^']*\)'.*/\1/p" | head -1)"
+            if [ "$PKG_NAME" != "com.lyldz.rasit" ]; then
+              echo "::error::$apk_name paket adı beklenenle uyuşmuyor: $PKG_NAME"
+              exit 1
+            fi
+            if [ "$VERSION_NAME" != "$TAG_VERSION" ]; then
+              echo "::error::$apk_name etiketi ($GITHUB_REF_NAME) ile versionName ($VERSION_NAME) uyuşmuyor."
+              exit 1
+            fi
+            if [ "$VERSION_CODE" != "$EXPECTED_CODE" ]; then
+              echo "::error::$apk_name versionCode ($VERSION_CODE) beklenen $EXPECTED_CODE ile uyuşmuyor."
+              exit 1
+            fi
+            if printf '%s\n' "$BADGING" | grep -q "application-debuggable"; then
+              echo "::error::$apk_name release APK debuggable olmamalı."
+              exit 1
+            fi
+            echo "$apk_name doğrulandı: package=$PKG_NAME versionName=$VERSION_NAME versionCode=$VERSION_CODE debuggable=no"
+          done
+
+      - name: ABI split içeriğini doğrula
+        run: |
+          set -euo pipefail
+          APK_DIR="app/build/outputs/apk/release"
+          for abi in arm64-v8a armeabi-v7a; do
+            APK="$APK_DIR/app-$abi-release.apk"
+            actual_abis="$(unzip -Z1 "$APK" | sed -n 's|^lib/\([^/]*\)/.*|\1|p' | sort -u | paste -sd, -)"
+            if [ "$actual_abis" != "$abi" ]; then
+              echo "::error::app-$abi-release.apk yalnızca $abi ABI'sını içermeli; bulunan: ${actual_abis:-yok}"
+              exit 1
+            fi
+            echo "app-$abi-release.apk ABI içeriği: $actual_abis"
+          done
+          UNIVERSAL="$APK_DIR/app-universal-release.apk"
+          universal_abis="$(unzip -Z1 "$UNIVERSAL" | sed -n 's|^lib/\([^/]*\)/.*|\1|p' | sort -u | paste -sd, -)"
+          for abi in arm64-v8a armeabi-v7a; do
+            case ",$universal_abis," in
+              *",$abi,"*) ;;
+              *)
+                echo "::error::app-universal-release.apk içinde $abi ABI'sı yok; bulunan: ${universal_abis:-yok}"
+                exit 1
+                ;;
+            esac
+          done
+          echo "app-universal-release.apk ABI içeriği: $universal_abis"
+
+      - name: Her APK varyantı için SHA-256 dosyası üret
         run: |
           set -euo pipefail
           cd app/build/outputs/apk/release
-          sha256sum app-release.apk > app-release.apk.sha256
-          sha256sum -c app-release.apk.sha256
-          cat app-release.apk.sha256
+          for apk in app-arm64-v8a-release.apk app-armeabi-v7a-release.apk app-universal-release.apk; do
+            if [ ! -f "$apk" ]; then
+              echo "::error::SHA-256 üretilecek APK bulunamadı: $apk"
+              exit 1
+            fi
+            sha256sum "$apk" > "$apk.sha256"
+            sha256sum -c "$apk.sha256"
+          done
+          cat app-arm64-v8a-release.apk.sha256 app-armeabi-v7a-release.apk.sha256 app-universal-release.apk.sha256
 
       - name: GitHub Release yayınla
         uses: softprops/action-gh-release@v2
@@ -180,6 +243,7 @@ jobs:
           prerelease: false
           generate_release_notes: true
           fail_on_unmatched_files: true
+          preserve_order: true
           body: |
             ## Rasıt ${{ github.ref_name }}
 
@@ -187,10 +251,15 @@ jobs:
             - Kendi Open-Meteo uyumlu HTTPS sunucunuz isteğe bağlı **Özel** seçeneğiyle Ayarlar'da girilebilir.
             - **İlk normal imzalı sürüm:** Bu sürümden itibaren APK'lar release anahtarıyla imzalanır ve SHA-256 özeti yayınlanır.
             - **Sürüm geçişi:** `v0.1.0` / `v0.1.1` debug imzalı sürümlerden geçerken uygulamayı **bir kez kaldırıp** bu sürümü yeniden kurun.
-            - **Dosyalar:** `app-release.apk` ve `app-release.apk.sha256`.
+            - **Dosyalar:** `app-arm64-v8a-release.apk` (64-bit ARM), `app-armeabi-v7a-release.apk` (32-bit ARM), `app-universal-release.apk` (tüm ABI'lar) ve her APK için ayrı `.sha256` dosyası.
+            - **Güncelleme:** Bu sürümün uygulama içi güncelleyicisi cihazın `SUPPORTED_ABIS` sırasına göre uygun ABI APK'sını, yoksa universal APK'yı seçer; `.sha256` dosyası seçilen APK adına göre doğrulanır. `v0.1.2` / `v0.1.3` güncelleyicileri `app-release.apk` bulamazsa ilk `release` APK'sını seçer; universal APK bu nedenle ilk sırada yüklenir, sorun yaşanırsa `app-universal-release.apk` elle kurulabilir.
           files: |
-            app/build/outputs/apk/release/app-release.apk
-            app/build/outputs/apk/release/app-release.apk.sha256
+            app/build/outputs/apk/release/app-universal-release.apk
+            app/build/outputs/apk/release/app-universal-release.apk.sha256
+            app/build/outputs/apk/release/app-arm64-v8a-release.apk
+            app/build/outputs/apk/release/app-arm64-v8a-release.apk.sha256
+            app/build/outputs/apk/release/app-armeabi-v7a-release.apk
+            app/build/outputs/apk/release/app-armeabi-v7a-release.apk.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
