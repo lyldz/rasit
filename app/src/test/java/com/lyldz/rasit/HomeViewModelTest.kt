@@ -5,6 +5,7 @@ package com.lyldz.rasit
 import androidx.lifecycle.viewModelScope
 import com.lyldz.rasit.data.location.GeoPoint
 import com.lyldz.rasit.data.model.ForecastModel
+import com.lyldz.rasit.data.model.ServerPreset
 import com.lyldz.rasit.data.model.TempUnit
 import com.lyldz.rasit.data.model.ThemeMode
 import com.lyldz.rasit.data.model.WeatherError
@@ -411,6 +412,264 @@ class HomeViewModelTest {
 
             vm.onLocationPermissionDenied()
             assertEquals("Konum izni verilmedi. Şehri listeden seçebilirsiniz.", vm.message.value)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun initialLoad_exposesCachedDataWhileRefreshIsInFlightThenAppliesOutcome() = vmTest {
+        val cityA = testCity("a", "A")
+        val deps = TestContainer(cities = FakeCityRepository(listOf(cityA), cityA.id))
+        deps.cacheStore.entries["a"] = testCached(fetchedAt = 1_000L, temperatureC = 10.0)
+        deps.weather.autoRespond = null
+        val vm = deps.homeViewModel()
+        try {
+            advanceUntilIdle()
+            val loading = vm.home.value
+            assertEquals(cityA, loading.city)
+            assertEquals(10.0, loading.cached!!.forecast.current.temperatureC, 0.0)
+            assertFalse(loading.isLoading)
+            assertTrue(loading.isRefreshing)
+            assertNull(loading.error)
+            assertEquals(1, deps.weather.calls.size)
+            assertEquals(1, deps.notifications.liveShows.size)
+            assertEquals(0, deps.widgets.updates.get())
+
+            deps.weather.calls.single().outcome.complete(
+                RefreshOutcome(testCached(fetchedAt = 2_000L, temperatureC = 15.0), null)
+            )
+            advanceUntilIdle()
+            val done = vm.home.value
+            assertFalse(done.isLoading)
+            assertFalse(done.isRefreshing)
+            assertNull(done.error)
+            assertEquals(15.0, done.cached!!.forecast.current.temperatureC, 0.0)
+            assertEquals(1, deps.widgets.updates.get())
+            assertEquals(2, deps.notifications.liveShows.size)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun refreshHome_notForced_skipsFreshCacheAndRefreshesStaleCache() = vmTest {
+        val cityA = testCity("a", "A")
+        val deps = TestContainer(cities = FakeCityRepository(listOf(cityA), cityA.id))
+        deps.cacheStore.entries["a"] = testCached(fetchedAt = 0L, temperatureC = 10.0)
+        var responses = 0
+        deps.weather.autoRespond = { _, _, _ ->
+            responses++
+            if (responses == 1) {
+                RefreshOutcome(testCached(fetchedAt = 0L, temperatureC = 12.0), null)
+            } else {
+                RefreshOutcome(
+                    testCached(fetchedAt = System.currentTimeMillis(), temperatureC = 13.0),
+                    null
+                )
+            }
+        }
+        val vm = deps.homeViewModel()
+        try {
+            advanceUntilIdle()
+            assertEquals(1, deps.weather.calls.size)
+            assertEquals(0L, vm.home.value.cached!!.fetchedAt)
+
+            // Önbellek bayat olduğu için zorlamasız yenileme ağ çağrısı yapar.
+            vm.refreshHome(force = false)
+            advanceUntilIdle()
+            assertEquals(2, deps.weather.calls.size)
+            assertEquals(13.0, vm.home.value.cached!!.forecast.current.temperatureC, 0.0)
+
+            // Önbellek taze olduğu için zorlamasız yenileme ağ çağrısı yapmaz.
+            vm.refreshHome(force = false)
+            advanceUntilIdle()
+            assertEquals(2, deps.weather.calls.size)
+
+            // Zorlamalı yenileme taze önbellekte de çalışır.
+            vm.refreshHome(force = true)
+            advanceUntilIdle()
+            assertEquals(3, deps.weather.calls.size)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun refreshIfStale_skipsWhileBusyAndWhenFresh_refreshesWhenStaleAndIdle() = vmTest {
+        val cityA = testCity("a", "A")
+        val deps = TestContainer(cities = FakeCityRepository(listOf(cityA), cityA.id))
+        deps.cacheStore.entries["a"] = testCached(fetchedAt = 0L, temperatureC = 10.0)
+        deps.weather.autoRespond = null
+        val vm = deps.homeViewModel()
+        try {
+            advanceUntilIdle()
+            assertEquals(1, deps.weather.calls.size)
+            assertTrue(vm.home.value.isRefreshing)
+
+            // Yenileme sürerken ikinci istek yapılmaz.
+            vm.refreshIfStale()
+            advanceUntilIdle()
+            assertEquals(1, deps.weather.calls.size)
+
+            // Bayat sonuçla biten yenilemeden sonra taze değilse yeniden başlatılır.
+            deps.weather.calls.single().outcome.complete(
+                RefreshOutcome(testCached(fetchedAt = 0L, temperatureC = 12.0), null)
+            )
+            advanceUntilIdle()
+            assertFalse(vm.home.value.isRefreshing)
+            assertTrue(vm.home.value.cached!!.fetchedAt == 0L)
+
+            deps.weather.autoRespond = { _, _, _ ->
+                RefreshOutcome(
+                    testCached(fetchedAt = System.currentTimeMillis(), temperatureC = 14.0),
+                    null
+                )
+            }
+            vm.refreshIfStale()
+            advanceUntilIdle()
+            assertEquals(2, deps.weather.calls.size)
+            assertEquals(14.0, vm.home.value.cached!!.forecast.current.temperatureC, 0.0)
+
+            // Artık taze olduğu için ek çağrı yapılmaz.
+            vm.refreshIfStale()
+            advanceUntilIdle()
+            assertEquals(2, deps.weather.calls.size)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun refreshFailure_keepsCachedDataClearsFlagsAndRetryClearsError() = vmTest {
+        val cityA = testCity("a", "A")
+        val deps = TestContainer(cities = FakeCityRepository(listOf(cityA), cityA.id))
+        val previous = testCached(fetchedAt = 1_000L, temperatureC = 10.0)
+        deps.cacheStore.entries["a"] = previous
+        deps.weather.autoRespond = null
+        val vm = deps.homeViewModel()
+        try {
+            advanceUntilIdle()
+            assertEquals(1, deps.weather.calls.size)
+
+            deps.weather.calls.single().outcome.complete(
+                RefreshOutcome(previous, WeatherError.Network)
+            )
+            advanceUntilIdle()
+            val failed = vm.home.value
+            assertEquals(WeatherError.Network, failed.error)
+            assertEquals(previous, failed.cached)
+            assertFalse(failed.isLoading)
+            assertFalse(failed.isRefreshing)
+            assertEquals(1, deps.notifications.liveShows.size)
+            assertEquals(0, deps.widgets.updates.get())
+
+            deps.weather.autoRespond = { _, _, _ ->
+                RefreshOutcome(testCached(fetchedAt = 2_000L, temperatureC = 20.0), null)
+            }
+            vm.refreshHome()
+            advanceUntilIdle()
+            val recovered = vm.home.value
+            assertNull(recovered.error)
+            assertEquals(20.0, recovered.cached!!.forecast.current.temperatureC, 0.0)
+            assertFalse(recovered.isLoading)
+            assertFalse(recovered.isRefreshing)
+            assertEquals(1, deps.widgets.updates.get())
+            assertEquals(
+                1,
+                deps.notifications.liveShows.count {
+                    it.cityName == "A" && it.forecast.current.temperatureC == 20.0
+                }
+            )
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun settingsServerPresetAndRainThreshold_refreshAndSyncLiveNotificationAsExpected() = vmTest {
+        val cityA = testCity("a", "A")
+        val deps = TestContainer(cities = FakeCityRepository(listOf(cityA), cityA.id))
+        deps.cacheStore.entries["a"] = testCached(fetchedAt = 1_000L, temperatureC = 10.0)
+        deps.weather.autoRespond = { _, _, _ ->
+            RefreshOutcome(testCached(fetchedAt = 2_000L, temperatureC = 12.0), null)
+        }
+        val homeVm = deps.homeViewModel()
+        val settingsVm = deps.settingsViewModel()
+        try {
+            advanceUntilIdle()
+            assertEquals(1, deps.weather.calls.size)
+
+            settingsVm.updateSettings {
+                it.copy(
+                    serverPreset = ServerPreset.CUSTOM,
+                    customServerUrl = "https://ornek.example.com"
+                )
+            }
+            advanceUntilIdle()
+            assertEquals(2, deps.weather.calls.size)
+            assertEquals(ServerPreset.CUSTOM, deps.weather.calls.last().settings.serverPreset)
+            assertEquals(
+                "https://ornek.example.com",
+                deps.weather.calls.last().settings.customServerUrl
+            )
+
+            settingsVm.updateSettings { it.copy(customServerUrl = "https://yeni.example.com") }
+            advanceUntilIdle()
+            assertEquals(3, deps.weather.calls.size)
+            val showsBeforeRainThreshold = deps.notifications.liveShows.size
+
+            settingsVm.updateSettings { it.copy(rainThresholdPercent = 70) }
+            advanceUntilIdle()
+            assertEquals(3, deps.weather.calls.size)
+            assertEquals(showsBeforeRainThreshold + 1, deps.notifications.liveShows.size)
+            assertEquals(70, deps.notifications.liveShows.last().settings.rainThresholdPercent)
+
+            settingsVm.updateSettings { it.copy(theme = ThemeMode.LIGHT) }
+            advanceUntilIdle()
+            assertEquals(3, deps.weather.calls.size)
+            assertEquals(showsBeforeRainThreshold + 1, deps.notifications.liveShows.size)
+        } finally {
+            homeVm.viewModelScope.cancel()
+            settingsVm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun useCurrentLocation_whileBusyIgnoresSecondCallAndHandlesMissingNearestCity() = vmTest {
+        val cityA = testCity("a", "A")
+        val gate = CompletableDeferred<GeoPoint?>()
+        var locationCalls = 0
+        val deps = TestContainer(
+            cities = FakeCityRepository(listOf(cityA), cityA.id),
+            catalog = FakeCityCatalog(emptyList())
+        )
+        deps.location.handler = {
+            locationCalls++
+            gate.await()
+        }
+        val vm = deps.homeViewModel()
+        try {
+            advanceUntilIdle()
+            vm.useCurrentLocation()
+            advanceUntilIdle()
+            assertTrue(vm.locationBusy.value)
+
+            vm.useCurrentLocation()
+            advanceUntilIdle()
+            assertEquals(1, locationCalls)
+            assertTrue(vm.locationBusy.value)
+
+            gate.complete(GeoPoint(41.01, 28.95))
+            advanceUntilIdle()
+            assertEquals(1, locationCalls)
+            assertFalse(vm.locationBusy.value)
+            val gpsCity = deps.cities.citiesState.value.first()
+            assertEquals(HomeViewModel.GPS_CITY_ID, gpsCity.id)
+            assertEquals("", gpsCity.region)
+            assertEquals("Türkiye", gpsCity.displayRegion)
+            assertEquals(HomeViewModel.GPS_CITY_ID, deps.cities.selectedState.value)
+            assertEquals("Konum güncellendi.", vm.message.value)
         } finally {
             vm.viewModelScope.cancel()
         }

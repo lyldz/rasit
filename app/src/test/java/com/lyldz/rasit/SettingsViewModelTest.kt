@@ -300,4 +300,125 @@ class SettingsViewModelTest {
         }
     }
 
+    @Test
+    fun updateDownload_progressIsReportedAndResultErrorsMapToSafeFailures() = vmTest {
+        val deps = TestContainer()
+        deps.foreground.state.value = true
+        val gate = CompletableDeferred<DownloadResult>()
+        val info = updateInfo()
+        deps.updater.downloadHandler = { _, onProgress ->
+            onProgress(256L, 1024L)
+            gate.await()
+        }
+        val vm = deps.settingsViewModel()
+        try {
+            advanceUntilIdle()
+            vm.startUpdateDownload(info)
+            advanceUntilIdle()
+            assertEquals(UpdateUiState.Downloading(info, 256L, 1024L), vm.updateState.value)
+
+            // İndirme sürerken yeni indirme isteği yok sayılır.
+            val second = updateInfo(
+                downloadUrl = "https://github.com/lyldz/rasit/releases/download/v99.0.0/app-release-2.apk"
+            )
+            vm.startUpdateDownload(second)
+            advanceUntilIdle()
+            assertEquals(UpdateUiState.Downloading(info, 256L, 1024L), vm.updateState.value)
+            assertEquals(listOf(info), deps.updater.downloads)
+
+            gate.complete(DownloadResult.NetworkError)
+            advanceUntilIdle()
+            val networkFailed = vm.updateState.value as UpdateUiState.Failed
+            assertTrue(networkFailed.message.contains("Ağ hatası"))
+            assertEquals(info, networkFailed.info)
+            assertNull(vm.installRequest.value)
+
+            deps.updater.downloadHandler = { _, _ -> DownloadResult.IncompatibleApk }
+            vm.startUpdateDownload(second)
+            advanceUntilIdle()
+            val incompatible = vm.updateState.value as UpdateUiState.Failed
+            assertTrue(incompatible.message.contains("uyumlu değil"))
+            assertEquals(second, incompatible.info)
+            assertNull(vm.installRequest.value)
+
+            val third = updateInfo(
+                downloadUrl = "https://github.com/lyldz/rasit/releases/download/v99.0.0/app-release-3.apk"
+            )
+            deps.updater.downloadHandler = { _, _ -> DownloadResult.Failed }
+            vm.startUpdateDownload(third)
+            advanceUntilIdle()
+            val genericFailed = vm.updateState.value as UpdateUiState.Failed
+            assertTrue(genericFailed.message.contains("indirilemedi"))
+            assertEquals(third, genericFailed.info)
+            assertNull(vm.installRequest.value)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun checkForUpdates_ignoredWhileDownloadingOrInstalling() = vmTest {
+        val deps = TestContainer()
+        deps.foreground.state.value = true
+        val apk = File.createTempFile("rasit-test-", ".apk")
+        try {
+            apk.writeText("apk")
+            val gate = CompletableDeferred<DownloadResult>()
+            deps.updater.downloadHandler = { _, _ -> gate.await() }
+            val info = updateInfo()
+            val vm = deps.settingsViewModel()
+            try {
+                advanceUntilIdle()
+                vm.startUpdateDownload(info)
+                advanceUntilIdle()
+                assertTrue(vm.updateState.value is UpdateUiState.Downloading)
+                vm.checkForUpdates()
+                advanceUntilIdle()
+                assertEquals(0, deps.updater.fetchCount.get())
+                assertEquals(0, vm.updateResumeTick.value)
+
+                gate.complete(DownloadResult.Ok(apk))
+                advanceUntilIdle()
+                assertEquals(UpdateUiState.Installing(info, apk), vm.updateState.value)
+                vm.checkForUpdates()
+                advanceUntilIdle()
+                assertEquals(0, deps.updater.fetchCount.get())
+            } finally {
+                vm.viewModelScope.cancel()
+            }
+        } finally {
+            apk.delete()
+        }
+    }
+
+    @Test
+    fun installReadyUpdateAndCancelDownload_areNoOpsOutsideExpectedStates() = vmTest {
+        val deps = TestContainer()
+        val info = updateInfo()
+        val vm = deps.settingsViewModel()
+        try {
+            advanceUntilIdle()
+            assertEquals(UpdateUiState.Idle, vm.updateState.value)
+            vm.installReadyUpdate()
+            vm.cancelUpdateDownload()
+            advanceUntilIdle()
+            assertEquals(UpdateUiState.Idle, vm.updateState.value)
+            assertNull(vm.installRequest.value)
+
+            deps.updater.fetchLatestHandler = { info }
+            vm.checkForUpdates()
+            advanceUntilIdle()
+            assertEquals(UpdateUiState.Available(info), vm.updateState.value)
+
+            vm.installReadyUpdate()
+            vm.cancelUpdateDownload()
+            advanceUntilIdle()
+            assertEquals(UpdateUiState.Available(info), vm.updateState.value)
+            assertNull(vm.installRequest.value)
+            assertTrue(deps.updater.downloads.isEmpty())
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
 }

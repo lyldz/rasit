@@ -118,12 +118,12 @@ class CacheTest {
             airQualityFailed = false
         )
         val encoded = WeatherCacheCodec.encode(cached)
-        val decoded = WeatherCacheCodec.decode(encoded)
-        assertNotNull(decoded)
+        val decoded = requireNotNull(WeatherCacheCodec.decode(encoded))
         assertEquals(cached, decoded)
-        assertEquals(2.5, decoded!!.airQuality!!.birchPollen!!, 0.001)
-        assertNull(decoded.airQuality.grassPollen)
-        assertTrue(decoded.airQuality.pollenValues.any { it.first == "Huş" })
+        val air = requireNotNull(decoded.airQuality)
+        assertEquals(2.5, requireNotNull(air.birchPollen), 0.001)
+        assertNull(air.grassPollen)
+        assertTrue(air.pollenValues.any { it.first == "Huş" })
     }
 
     @Test
@@ -134,15 +134,14 @@ class CacheTest {
             fetchedAt = 777L,
             airQualityFailed = true
         )
-        val decoded = WeatherCacheCodec.decode(WeatherCacheCodec.encode(cached))
-        assertNotNull(decoded)
-        assertNull(decoded!!.airQuality)
+        val decoded = requireNotNull(WeatherCacheCodec.decode(WeatherCacheCodec.encode(cached)))
+        assertNull(decoded.airQuality)
         assertTrue(decoded.airQualityFailed)
         assertEquals(777L, decoded.fetchedAt)
         assertEquals(cached.forecast.current.temperatureC, decoded.forecast.current.temperatureC, 0.001)
         assertEquals(1, decoded.forecast.hourly.size)
-        assertEquals(1016.4, decoded.forecast.hourly[0].pressureHpa!!, 0.001)
-        assertEquals(5.8, decoded.forecast.hourly[0].apparentTemperatureC!!, 0.001)
+        assertEquals(1016.4, requireNotNull(decoded.forecast.hourly[0].pressureHpa), 0.001)
+        assertEquals(5.8, requireNotNull(decoded.forecast.hourly[0].apparentTemperatureC), 0.001)
         assertEquals(1, decoded.forecast.daily.size)
 
         assertNull(WeatherCacheCodec.decode(null))
@@ -169,15 +168,14 @@ class CacheTest {
               ],
               "daily":[]}}
         """.trimIndent()
-        val oldDecoded = WeatherCacheCodec.decode(oldRaw)
-        assertNotNull(oldDecoded)
-        val oldHourly = oldDecoded!!.forecast.hourly
+        val oldDecoded = requireNotNull(WeatherCacheCodec.decode(oldRaw))
+        val oldHourly = oldDecoded.forecast.hourly
         assertEquals(2, oldHourly.size)
         assertEquals("2026-12-29T05:00", oldHourly[0].time)
         assertEquals("2026-12-29T08:00", oldHourly[1].time)
         assertNull(oldHourly[0].pressureHpa)
         assertNull(oldHourly[1].pressureHpa)
-        assertEquals(7.0, oldHourly[1].temperatureC!!, 0.001)
+        assertEquals(7.0, requireNotNull(oldHourly[1].temperatureC), 0.001)
 
         // Bozuk/eksik/sonlu olmayan basınç değerleri null'a indirgenir; saat satırı korunur.
         val corruptRaw = """
@@ -195,17 +193,15 @@ class CacheTest {
               ],
               "daily":[]}}
         """.trimIndent()
-        val corruptDecoded = WeatherCacheCodec.decode(corruptRaw)
-        assertNotNull(corruptDecoded)
-        val corruptForecast = corruptDecoded!!.forecast
+        val corruptForecast = requireNotNull(WeatherCacheCodec.decode(corruptRaw)).forecast
         assertNull(corruptForecast.current.pressureHpa)
         assertEquals(4, corruptForecast.hourly.size)
-        assertEquals(1014.5, corruptForecast.hourly[0].pressureHpa!!, 0.001)
+        assertEquals(1014.5, requireNotNull(corruptForecast.hourly[0].pressureHpa), 0.001)
         assertNull(corruptForecast.hourly[1].pressureHpa)
         assertNull(corruptForecast.hourly[2].pressureHpa)
         assertNull(corruptForecast.hourly[3].pressureHpa)
-        assertEquals(6.8, corruptForecast.hourly[2].temperatureC!!, 0.001)
-        assertEquals(7.0, corruptForecast.hourly[3].temperatureC!!, 0.001)
+        assertEquals(6.8, requireNotNull(corruptForecast.hourly[2].temperatureC), 0.001)
+        assertEquals(7.0, requireNotNull(corruptForecast.hourly[3].temperatureC), 0.001)
 
         // Sonlu olmayan basınç değeri kodlanamaz (diğer alanlarla aynı sözleşme).
         val nonFiniteHourly = sampleForecast(1L).copy(
@@ -249,9 +245,8 @@ class CacheTest {
                 "precipitationMm":0,"weatherCode":3,"windSpeedKmh":0,"isDay":true},
               "hourly":[],"daily":[]}}
         """.trimIndent()
-        val oldDecoded = WeatherCacheCodec.decode(oldRaw)
-        assertNotNull(oldDecoded)
-        assertNull(oldDecoded!!.forecast.minutely15)
+        val oldDecoded = requireNotNull(WeatherCacheCodec.decode(oldRaw))
+        assertNull(oldDecoded.forecast.minutely15)
 
         // Sıfır yağışlı gerçek minutely_15 listesi null'dan ayrı tutulur ve round-trip eder.
         val zeroRainPoints = listOf(
@@ -266,12 +261,14 @@ class CacheTest {
         )
         val encoded = WeatherCacheCodec.encode(zeroRain)
         assertTrue(encoded.contains("minutely_15"))
-        val decoded = WeatherCacheCodec.decode(encoded)
-        assertNotNull(decoded)
+        val decoded = requireNotNull(WeatherCacheCodec.decode(encoded))
         assertEquals(zeroRain, decoded)
-        assertEquals(zeroRainPoints, decoded!!.forecast.minutely15)
+        assertEquals(zeroRainPoints, decoded.forecast.minutely15)
         assertNotNull(decoded.forecast.minutely15)
-        assertTrue(decoded.forecast.minutely15!!.all { it.precipitationMm == 0.0 || it.precipitationMm == null })
+        assertTrue(
+            requireNotNull(decoded.forecast.minutely15)
+                .all { it.precipitationMm == 0.0 || it.precipitationMm == null }
+        )
 
         // minutely_15 null ise anahtar yazılmaz; decode tekrar null döner.
         val withoutMinutely = CachedWeather(
@@ -281,7 +278,7 @@ class CacheTest {
         )
         val encodedWithout = WeatherCacheCodec.encode(withoutMinutely)
         assertFalse(encodedWithout.contains("minutely_15"))
-        assertNull(WeatherCacheCodec.decode(encodedWithout)!!.forecast.minutely15)
+        assertNull(requireNotNull(WeatherCacheCodec.decode(encodedWithout)).forecast.minutely15)
     }
 
     @Test
@@ -304,9 +301,7 @@ class CacheTest {
                 "gecersiz"
               ]}}
         """.trimIndent()
-        val decoded = WeatherCacheCodec.decode(raw)
-        assertNotNull(decoded)
-        val forecast = decoded!!.forecast
+        val forecast = requireNotNull(WeatherCacheCodec.decode(raw)).forecast
         assertEquals(1, forecast.hourly.size)
         assertEquals(61, forecast.hourly[0].weatherCode)
         assertEquals(1, forecast.daily.size)
@@ -349,16 +344,15 @@ class CacheTest {
               ],
               "daily":[]}}
         """.trimIndent()
-        val oldDecoded = WeatherCacheCodec.decode(oldRaw)
-        assertNotNull(oldDecoded)
-        val oldForecast = oldDecoded!!.forecast
+        val oldDecoded = requireNotNull(WeatherCacheCodec.decode(oldRaw))
+        val oldForecast = oldDecoded.forecast
         assertEquals(2, oldForecast.hourly.size)
         assertEquals("2026-12-29T05:00", oldForecast.hourly[0].time)
         assertEquals("2026-12-29T08:00", oldForecast.hourly[1].time)
         assertNull(oldForecast.hourly[0].apparentTemperatureC)
         assertNull(oldForecast.hourly[1].apparentTemperatureC)
-        assertEquals(1014.5, oldForecast.hourly[0].pressureHpa!!, 0.001)
-        assertEquals(7.0, oldForecast.hourly[1].temperatureC!!, 0.001)
+        assertEquals(1014.5, requireNotNull(oldForecast.hourly[0].pressureHpa), 0.001)
+        assertEquals(7.0, requireNotNull(oldForecast.hourly[1].temperatureC), 0.001)
         assertEquals(6.0, oldForecast.current.apparentTemperatureC, 0.001)
 
         // null, 1e999, yanlış tip ve eksik anahtar satırı düşürmez veya indeksi kaydırmaz.
@@ -377,9 +371,8 @@ class CacheTest {
               ],
               "daily":[]}}
         """.trimIndent()
-        val corruptDecoded = WeatherCacheCodec.decode(corruptRaw)
-        assertNotNull(corruptDecoded)
-        val corruptHourly = corruptDecoded!!.forecast.hourly
+        val corruptDecoded = requireNotNull(WeatherCacheCodec.decode(corruptRaw))
+        val corruptHourly = corruptDecoded.forecast.hourly
         assertEquals(5, corruptHourly.size)
         assertEquals(
             listOf(
@@ -388,7 +381,7 @@ class CacheTest {
             ),
             corruptHourly.map { it.time }
         )
-        assertEquals(3.5, corruptHourly[0].apparentTemperatureC!!, 0.001)
+        assertEquals(3.5, requireNotNull(corruptHourly[0].apparentTemperatureC), 0.001)
         assertNull(corruptHourly[1].apparentTemperatureC)
         assertNull(corruptHourly[2].apparentTemperatureC)
         assertNull(corruptHourly[3].apparentTemperatureC)
@@ -415,13 +408,14 @@ class CacheTest {
                 )
             )
         )
-        val decodedNullable = WeatherCacheCodec.decode(
-            WeatherCacheCodec.encode(CachedWeather(nullableForecast, null, 222L))
+        val decodedNullable = requireNotNull(
+            WeatherCacheCodec.decode(
+                WeatherCacheCodec.encode(CachedWeather(nullableForecast, null, 222L))
+            )
         )
-        assertNotNull(decodedNullable)
-        assertNull(decodedNullable!!.forecast.hourly[0].apparentTemperatureC)
-        assertEquals(1016.4, decodedNullable.forecast.hourly[0].pressureHpa!!, 0.001)
-        assertEquals(6.5, decodedNullable.forecast.hourly[0].temperatureC!!, 0.001)
+        assertNull(decodedNullable.forecast.hourly[0].apparentTemperatureC)
+        assertEquals(1016.4, requireNotNull(decodedNullable.forecast.hourly[0].pressureHpa), 0.001)
+        assertEquals(6.5, requireNotNull(decodedNullable.forecast.hourly[0].temperatureC), 0.001)
 
         // Sonlu olmayan hissedilen değer kodlanamaz (diğer alanlarla aynı sözleşme).
         val nonFinite = CachedWeather(
