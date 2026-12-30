@@ -298,4 +298,56 @@ class HttpJsonClientTest {
             (server.executor as? ExecutorService)?.shutdownNow()
         }
     }
+
+    @Test
+    fun get_cancellationWhileBodyStalledReturnsPromptlyAndCleansUp() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        val requestSeen = CountDownLatch(1)
+        val bodyStarted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        server.createContext("/stall") { exchange ->
+            requestSeen.countDown()
+            try {
+                exchange.sendResponseHeaders(200, 1000)
+                exchange.responseBody.use { out ->
+                    out.write(42)
+                    out.flush()
+                    bodyStarted.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                }
+            } catch (_: IOException) {
+                // İstemci bağlantıyı kesince gövde yazımı sonlanır.
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val client = HttpJsonClient(
+                readTimeoutMs = 5_000,
+                initialUrlValidator = { it.host == "127.0.0.1" && it.port == port },
+                redirectValidator = { _, target ->
+                    target.protocol == "http" && target.host == "127.0.0.1" && target.port == port
+                }
+            )
+            val job = launch(Dispatchers.Default) {
+                runCatching { client.get("http://127.0.0.1:$port/stall") }
+            }
+            assertTrue(requestSeen.await(5, TimeUnit.SECONDS))
+            assertTrue(bodyStarted.await(5, TimeUnit.SECONDS))
+            delay(150)
+            val start = System.nanoTime()
+            job.cancel()
+            val cancelMs = (System.nanoTime() - start) / 1_000_000
+            assertTrue("cancel() çağıran thread'i ${cancelMs}ms blokladı", cancelMs < 1_000)
+            withTimeout(3_000) { job.join() }
+            assertTrue(job.isCancelled)
+        } finally {
+            release.countDown()
+            server.stop(0)
+            (server.executor as? ExecutorService)?.shutdownNow()
+        }
+    }
 }

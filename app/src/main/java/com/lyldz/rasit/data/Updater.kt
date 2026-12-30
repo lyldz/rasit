@@ -5,9 +5,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
+import com.lyldz.rasit.util.HttpCancellation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -271,66 +271,46 @@ object Updater {
 
     suspend fun fetchLatest(): UpdateInfo? = fetchLatest(RELEASES_URL)
 
-    @OptIn(InternalCoroutinesApi::class)
     internal suspend fun fetchLatest(
         url: String,
         isAllowedUrl: (URL) -> Boolean = ::isAllowedRedirectUrl,
     ): UpdateInfo? = withContext(Dispatchers.IO) {
-        val job = currentCoroutineContext()[Job]
-        var connection: HttpURLConnection? = null
-        var disconnectOnCancel: kotlinx.coroutines.DisposableHandle? = null
+        val cancelScope = HttpCancellation.CancelScope(currentCoroutineContext()[Job])
         runCatching {
-            val conn = open(url, 8000, API_HEADERS, isAllowedUrl) { created ->
-                connection = created
-                disconnectOnCancel?.dispose()
-                disconnectOnCancel = job?.invokeOnCompletion(
-                    onCancelling = true,
-                    invokeImmediately = true
-                ) { runCatching { created.disconnect() } }
-            }
             try {
+                val conn = open(url, 8000, API_HEADERS, isAllowedUrl) { created ->
+                    cancelScope.attach(created)
+                }
                 currentCoroutineContext().ensureActive()
                 if (conn.responseCode != 200) {
                     null
                 } else {
-                    parseReleases(conn.inputStream.bufferedReader().use { it.readText() })
+                    parseReleases(HttpCancellation.readBodyText(conn))
                 }
             } finally {
-                disconnectOnCancel?.dispose()
-                disconnectOnCancel = null
-                connection = null
-                conn.disconnect()
+                cancelScope.disposeAndDisconnect()
             }
         }.onFailure { if (it is CancellationException) throw it }
             .getOrNull()
             ?.let(::selectUpdate)
     }
 
-    @OptIn(InternalCoroutinesApi::class)
     private suspend fun fetchTextBlocking(
         url: String,
         timeoutMs: Int = 8000,
         isAllowedUrl: (URL) -> Boolean = ::isAllowedRedirectUrl,
     ): String {
-        val job = currentCoroutineContext()[Job]
-        var connection: HttpURLConnection? = null
-        var disconnectOnCancel: kotlinx.coroutines.DisposableHandle? = null
+        val cancelScope = HttpCancellation.CancelScope(currentCoroutineContext()[Job])
         try {
             val conn = open(url, timeoutMs, emptyMap(), isAllowedUrl) { created ->
-                connection = created
-                disconnectOnCancel?.dispose()
-                disconnectOnCancel = job?.invokeOnCompletion(
-                    onCancelling = true,
-                    invokeImmediately = true
-                ) { runCatching { created.disconnect() } }
+                cancelScope.attach(created)
             }
             currentCoroutineContext().ensureActive()
             val code = conn.responseCode
             if (code != 200) throw HttpStatusException(code)
-            return conn.inputStream.bufferedReader().use { it.readText() }
+            return HttpCancellation.readBodyText(conn)
         } finally {
-            disconnectOnCancel?.dispose()
-            connection?.disconnect()
+            cancelScope.disposeAndDisconnect()
         }
     }
 
@@ -399,7 +379,6 @@ object Updater {
      * yürür. Birim testlerinde yerel `HttpServer` ile kullanılabilmesi için url doğrulayıcıları
      * parametredir.
      */
-    @OptIn(InternalCoroutinesApi::class)
     internal suspend fun downloadToDir(
         info: UpdateInfo,
         dir: File,
@@ -427,21 +406,13 @@ object Updater {
         }
         var destination: File? = null
         var keepFile = false
-        var connection: HttpURLConnection? = null
-        var disconnectOnCancel: kotlinx.coroutines.DisposableHandle? = null
-        val job = currentCoroutineContext()[Job]
+        val cancelScope = HttpCancellation.CancelScope(currentCoroutineContext()[Job])
         try {
             if (!dir.exists() && !dir.mkdirs()) return@withContext DownloadResult.Failed
             cleanupStaleUpdates(dir, System.currentTimeMillis())
             val conn = open(info.downloadUrl, 30_000, emptyMap(), redirectValidator) { created ->
-                connection = created
-                disconnectOnCancel?.dispose()
-                disconnectOnCancel = job?.invokeOnCompletion(
-                    onCancelling = true,
-                    invokeImmediately = true
-                ) { runCatching { created.disconnect() } }
+                cancelScope.attach(created)
             }
-            connection = conn
             currentCoroutineContext().ensureActive()
             if (conn.responseCode != 200) return@withContext DownloadResult.NetworkError
             val total = conn.contentLengthLong
@@ -450,21 +421,18 @@ object Updater {
             destination = temp
             var done = 0L
             var lastReport = 0L
-            conn.inputStream.use { input ->
-                temp.outputStream().use { output ->
-                    val buf = ByteArray(32 * 1024)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        done += n
-                        if (done > maxApkBytes) return@withContext DownloadResult.Failed
-                        output.write(buf, 0, n)
-                        val now = System.currentTimeMillis()
-                        if (now - lastReport >= 150) {
-                            lastReport = now
-                            onProgress(done, total)
-                        }
+            temp.outputStream().use { output ->
+                HttpCancellation.readBody(
+                    connection = conn,
+                    bufferSize = 32 * 1024,
+                    maxBytes = maxApkBytes
+                ) { buf, n ->
+                    done += n
+                    output.write(buf, 0, n)
+                    val now = System.currentTimeMillis()
+                    if (now - lastReport >= 150) {
+                        lastReport = now
+                        onProgress(done, total)
                     }
                 }
             }
@@ -480,14 +448,15 @@ object Updater {
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (_: HttpCancellation.HttpBodyTooLargeException) {
+            DownloadResult.Failed
         } catch (_: IOException) {
             currentCoroutineContext().ensureActive()
             DownloadResult.NetworkError
         } catch (_: Exception) {
             DownloadResult.Failed
         } finally {
-            disconnectOnCancel?.dispose()
-            connection?.disconnect()
+            cancelScope.disposeAndDisconnect()
             if (!keepFile) runCatching { destination?.delete() }
         }
     }
