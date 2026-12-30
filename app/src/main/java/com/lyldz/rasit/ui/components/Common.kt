@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.ui.theme.LocalRasitPalette
 import com.lyldz.rasit.ui.theme.pressScale
+import com.lyldz.rasit.ui.theme.tnum
 
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
@@ -171,10 +172,11 @@ fun ErrorState(
     onRetry: () -> Unit,
     onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    title: String = "Hava durumu alınamadı"
+    title: String = "Hava durumu alınamadı",
+    message: String? = null
 ) {
     val palette = LocalRasitPalette.current
-    val message = error?.message ?: "Veri alınamadı."
+    val body = message ?: error?.message ?: "Veri alınamadı."
     val showSettings = onOpenSettings != null && (
         error is WeatherError.Network || error is WeatherError.Server || error is WeatherError.InvalidServer
         )
@@ -191,8 +193,8 @@ fun ErrorState(
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = message,
-            style = MaterialTheme.typography.bodyMedium,
+            text = body,
+            style = MaterialTheme.typography.bodyMedium.tnum(),
             color = palette.muted,
             textAlign = TextAlign.Center
         )

@@ -12,6 +12,7 @@ import com.lyldz.rasit.data.model.WeatherException
 import com.lyldz.rasit.di.AppContainer
 import com.lyldz.rasit.radar.RadarError
 import com.lyldz.rasit.radar.RadarException
+import com.lyldz.rasit.radar.RadarPlaybackPolicy
 import com.lyldz.rasit.radar.toWeatherError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -36,6 +37,10 @@ data class RadarState(
     /** Uzun `Retry-After` beklemesinin bitiş zamanı; PR-2 UI geri sayımı için hazırdır. */
     val cooldownUntilEpochMs: Long?
         get() = (radarError as? RadarError.RateLimited)?.cooldownUntilEpochMs
+
+    /** UI'ın güvenli indeksle eriştiği seçili kare. */
+    val selectedFrame: RadarFrame?
+        get() = RadarPlaybackPolicy.selectedFrame(frames, selectedIndex)
 }
 
 /** Radar ekranı: yağış katmanı kareleri, seçili kare, yükleme ve oynatma kontrolü. */
@@ -68,13 +73,11 @@ class RadarViewModel(
                     applyRadarFailure(RadarError.Parse)
                     return@launch
                 }
-                val previousTime = _radar.value.frames.getOrNull(_radar.value.selectedIndex)?.timeSeconds
-                val keptIndex = if (previousTime != null) {
-                    frames.indexOfFirst { it.timeSeconds == previousTime }
-                } else {
-                    -1
-                }
-                val index = if (keptIndex >= 0) keptIndex else (frames.size - 1).coerceAtLeast(0)
+                // Seçili kare indeksine değil kare zamanına (`timeSeconds`) göre korunur.
+                val previousTime = RadarPlaybackPolicy
+                    .selectedFrame(_radar.value.frames, _radar.value.selectedIndex)
+                    ?.timeSeconds
+                val index = RadarPlaybackPolicy.indexAfterRefresh(frames, previousTime)
                 _radar.value = RadarState(
                     frames = frames,
                     selectedIndex = index,
@@ -111,11 +114,12 @@ class RadarViewModel(
         }
     }
 
+    /** Kullanıcı kare seçer/slider'ı sürükler; oynatma her zaman otomatik durur. */
     fun selectRadarFrame(index: Int) {
         _radar.update { state ->
             if (state.frames.isEmpty()) state
             else state.copy(
-                selectedIndex = index.coerceIn(0, state.frames.lastIndex),
+                selectedIndex = RadarPlaybackPolicy.clampIndex(index, state.frames.size),
                 isPlaying = false
             )
         }
@@ -123,14 +127,17 @@ class RadarViewModel(
 
     fun toggleRadarPlayback() {
         _radar.update { state ->
-            if (state.frames.size <= 1) state else state.copy(isPlaying = !state.isPlaying)
+            if (!RadarPlaybackPolicy.canPlay(state.frames.size)) state
+            else state.copy(isPlaying = !state.isPlaying)
         }
     }
 
     fun advanceRadarFrame() {
         _radar.update { state ->
             if (!state.isPlaying || state.frames.isEmpty()) state
-            else state.copy(selectedIndex = (state.selectedIndex + 1) % state.frames.size)
+            else state.copy(
+                selectedIndex = RadarPlaybackPolicy.nextIndex(state.selectedIndex, state.frames.size)
+            )
         }
     }
 

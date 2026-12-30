@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.lyldz.rasit.alerts.NotificationHelper
+import com.lyldz.rasit.alerts.RainSignal
 import com.lyldz.rasit.data.cache.CacheFreshness
 import com.lyldz.rasit.data.cities.CityCatalog
 import com.lyldz.rasit.data.local.CityRepository
@@ -63,6 +64,20 @@ class HomeViewModel(
 
     private val _home = MutableStateFlow(HomeState())
     val home: StateFlow<HomeState> = _home.asStateFlow()
+
+    /**
+     * Seçili şehrin önbellekteki tahmininden Issue #9 ortak `RainSignal` sonucu.
+     * Radar ekranındaki "Tahmin: ..." bağlam satırı bu akışı okur; veri yoksa null.
+     */
+    val rainSignal: StateFlow<RainSignal?> = combine(home, settings) { homeState, currentSettings ->
+        val forecast = homeState.cached?.forecast ?: return@combine null
+        RainSignal.compute(
+            forecast = forecast,
+            settings = currentSettings,
+            now = System.currentTimeMillis(),
+            cityName = homeState.city?.name.orEmpty()
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
