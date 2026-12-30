@@ -18,20 +18,27 @@ data class RefreshOutcome(
     val error: WeatherError?
 )
 
+/** Hava durumu deposu sınırı; testlerde sahte uygulama ile değiştirilebilir. */
+interface WeatherRepository {
+    suspend fun loadCached(cityId: String): CachedWeather?
+
+    suspend fun refresh(city: SavedCity, settings: Settings): RefreshOutcome
+}
+
 /**
  * Çevrimdışı öncelikli depo: önce önbelleği döndürür, ağdan taze veri çekince
  * hem bellekteki sonucu hem de kalıcı JSON önbelleğini günceller.
  */
-class WeatherRepository(
+class DefaultWeatherRepository(
     private val cacheStore: WeatherCacheStore,
     private val dataSourceFactory: (Settings) -> WeatherDataSource
-) {
+) : WeatherRepository {
     private val generations = ConcurrentHashMap<String, AtomicLong>()
     private val cacheLocks = ConcurrentHashMap<String, Mutex>()
 
-    suspend fun loadCached(cityId: String): CachedWeather? = cacheStore.load(cityId)
+    override suspend fun loadCached(cityId: String): CachedWeather? = cacheStore.load(cityId)
 
-    suspend fun refresh(city: SavedCity, settings: Settings): RefreshOutcome {
+    override suspend fun refresh(city: SavedCity, settings: Settings): RefreshOutcome {
         val generation = generations.computeIfAbsent(city.id) { AtomicLong() }.incrementAndGet()
         val previous = cacheStore.load(city.id)
         settings.customServerValidationError()?.let {

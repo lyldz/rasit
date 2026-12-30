@@ -64,20 +64,27 @@ fun Preferences.toSettings(): Settings = Settings(
     severeWeatherEnabled = this.getOrNull(PrefKeys.SEVERE_WEATHER_ENABLED) ?: true
 )
 
-class SettingsRepository(private val dataStore: DataStore<Preferences>) {
+/** Ayar deposu sınırı; testlerde sahte uygulama ile değiştirilebilir. */
+interface SettingsRepository {
+    val settings: Flow<Settings>
+
+    suspend fun update(transform: (Settings) -> Settings)
+}
+
+class DataStoreSettingsRepository(private val dataStore: DataStore<Preferences>) : SettingsRepository {
 
     init {
         dataStore.ensureCorruptionRecovery()
     }
 
-    val settings: Flow<Settings> = dataStore.data
+    override val settings: Flow<Settings> = dataStore.data
         .catch { error ->
             if (error is IOException) emit(emptyPreferences()) else throw error
         }
         .map { it.toSettings() }
         .distinctUntilChanged()
 
-    suspend fun update(transform: (Settings) -> Settings) {
+    override suspend fun update(transform: (Settings) -> Settings) {
         dataStore.edit { prefs ->
             val next = transform(prefs.toSettings())
             prefs[PrefKeys.THEME] = next.theme.name

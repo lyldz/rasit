@@ -194,8 +194,13 @@ class RasitMediumWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = RasitMediumWidget()
 }
 
-class WidgetUpdater(private val context: Context) {
-    suspend fun updateAll() {
+/** Widget güncelleme sınırı; testlerde sahte uygulama ile değiştirilebilir. */
+interface WidgetUpdater {
+    suspend fun updateAll()
+}
+
+class GlanceWidgetUpdater(private val context: Context) : WidgetUpdater {
+    override suspend fun updateAll() {
         for (widget in listOf(RasitSmallWidget(), RasitMediumWidget())) {
             try {
                 widget.updateAll(context)

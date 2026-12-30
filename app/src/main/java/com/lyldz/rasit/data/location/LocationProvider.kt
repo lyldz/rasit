@@ -18,7 +18,12 @@ import kotlin.coroutines.resume
 
 data class GeoPoint(val latitude: Double, val longitude: Double)
 
-class LocationProvider(private val context: Context) {
+/** Konum sağlayıcı sınırı; testlerde sahte uygulama ile değiştirilebilir. */
+interface LocationProvider {
+    suspend fun currentLocation(): GeoPoint?
+}
+
+class AndroidLocationProvider(private val context: Context) : LocationProvider {
 
     fun hasPermission(): Boolean {
         val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
@@ -27,7 +32,7 @@ class LocationProvider(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    suspend fun currentLocation(): GeoPoint? = withContext(Dispatchers.IO) {
+    override suspend fun currentLocation(): GeoPoint? = withContext(Dispatchers.IO) {
         if (!hasPermission()) return@withContext null
         val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
             ?: return@withContext null

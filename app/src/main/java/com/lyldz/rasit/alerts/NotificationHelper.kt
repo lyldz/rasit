@@ -16,9 +16,20 @@ import com.lyldz.rasit.R
 import com.lyldz.rasit.data.model.Forecast
 import com.lyldz.rasit.data.model.Settings
 
-class NotificationHelper(private val context: Context) {
+/** Bildirim sınırı; testlerde sahte uygulama ile değiştirilebilir. */
+interface NotificationHelper {
+    fun ensureChannel()
 
-    fun ensureChannel() {
+    fun showLiveWeather(forecast: Forecast, cityName: String, settings: Settings)
+
+    fun cancelLiveWeather()
+
+    fun notifyAlert(alert: WeatherAlert)
+}
+
+class AndroidNotificationHelper(private val context: Context) : NotificationHelper {
+
+    override fun ensureChannel() {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val alertsChannel = NotificationChannel(
             CHANNEL_ID,
@@ -57,7 +68,7 @@ class NotificationHelper(private val context: Context) {
      * Canlı hava durumu bildirimini günceller; kapalıysa veya izin yoksa kaldırır/atlar.
      * API 36+ cihazlarda Android Canlı Güncellemeler API'si, alt sürümlerde sessiz sürekli bildirim kullanılır.
      */
-    fun showLiveWeather(forecast: Forecast, cityName: String, settings: Settings) {
+    override fun showLiveWeather(forecast: Forecast, cityName: String, settings: Settings) {
         if (!settings.liveNotificationEnabled || !hasPermission() || !areNotificationsEnabled()) {
             cancelLiveWeather()
             return
@@ -69,11 +80,11 @@ class NotificationHelper(private val context: Context) {
         }
     }
 
-    fun cancelLiveWeather() {
+    override fun cancelLiveWeather() {
         LiveWeatherNotification.cancel(context)
     }
 
-    fun notifyAlert(alert: WeatherAlert) {
+    override fun notifyAlert(alert: WeatherAlert) {
         if (!hasPermission()) return
         ensureChannel()
         val intent = Intent(context, MainActivity::class.java).apply {

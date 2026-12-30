@@ -12,13 +12,20 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import java.io.IOException
 
-class AlertStateStore(private val dataStore: DataStore<Preferences>) {
+/** Uyarı bekleme durumu deposu sınırı; testlerde sahte uygulama ile değiştirilebilir. */
+interface AlertStateStore {
+    suspend fun load(): AlertState
+
+    suspend fun save(state: AlertState)
+}
+
+class DataStoreAlertStateStore(private val dataStore: DataStore<Preferences>) : AlertStateStore {
 
     init {
         dataStore.ensureCorruptionRecovery()
     }
 
-    suspend fun load(): AlertState {
+    override suspend fun load(): AlertState {
         val prefs = try {
             dataStore.data.catch { error ->
                 if (error is IOException) emit(emptyPreferences()) else throw error
@@ -36,7 +43,7 @@ class AlertStateStore(private val dataStore: DataStore<Preferences>) {
         )
     }
 
-    suspend fun save(state: AlertState) {
+    override suspend fun save(state: AlertState) {
         dataStore.edit { prefs ->
             prefs[PrefKeys.ALERT_LAST_RAIN_AT] = state.lastRainAt.toString()
             state.lastRainSignature?.let { prefs[PrefKeys.ALERT_LAST_RAIN_SIG] = it }
