@@ -35,6 +35,15 @@ data class TurkeyCity(
     )
 }
 
+/** Yerleşik şehir kataloğu sınırı; testlerde sahte uygulama ile değiştirilebilir. */
+interface CityCatalog {
+    val cities: List<TurkeyCity>
+
+    fun search(query: String, limit: Int = 12): List<TurkeyCity>
+
+    fun nearest(latitude: Double, longitude: Double): TurkeyCity?
+}
+
 object CitySearch {
     private val turkishMap = mapOf(
         'ç' to 'c', 'Ç' to 'c',
@@ -127,10 +136,10 @@ object TurkeyCityCodec {
     }
 }
 
-class TurkeyCities(context: Context) {
+class TurkeyCities(context: Context) : CityCatalog {
     private val appContext = context.applicationContext
 
-    val cities: List<TurkeyCity> by lazy { load() }
+    override val cities: List<TurkeyCity> by lazy { load() }
 
     private fun load(): List<TurkeyCity> {
         return try {
@@ -141,9 +150,9 @@ class TurkeyCities(context: Context) {
         }
     }
 
-    fun search(query: String, limit: Int = 12): List<TurkeyCity> = CitySearch.search(cities, query, limit)
+    override fun search(query: String, limit: Int): List<TurkeyCity> = CitySearch.search(cities, query, limit)
 
-    fun nearest(latitude: Double, longitude: Double): TurkeyCity? {
+    override fun nearest(latitude: Double, longitude: Double): TurkeyCity? {
         if (cities.isEmpty() || !Coordinates.isValid(latitude, longitude)) return null
         return cities
             .mapNotNull { city ->

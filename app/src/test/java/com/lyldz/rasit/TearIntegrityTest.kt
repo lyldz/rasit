@@ -14,7 +14,7 @@ import com.lyldz.rasit.data.UpdateInfo
 import com.lyldz.rasit.data.Updater
 import com.lyldz.rasit.data.cache.CacheFreshness
 import com.lyldz.rasit.data.cache.WeatherCacheCodec
-import com.lyldz.rasit.data.cache.WeatherCacheStore
+import com.lyldz.rasit.data.cache.DataStoreWeatherCacheStore
 import com.lyldz.rasit.data.cities.TurkeyCity
 import com.lyldz.rasit.data.geocoding.GeocodingParser
 import com.lyldz.rasit.data.local.CityCodec
@@ -32,7 +32,7 @@ import com.lyldz.rasit.data.model.WeatherDataSource
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
 import com.lyldz.rasit.data.model.WindUnit
-import com.lyldz.rasit.data.repository.WeatherRepository
+import com.lyldz.rasit.data.repository.DefaultWeatherRepository
 import com.lyldz.rasit.data.weather.ForecastSelector
 import com.lyldz.rasit.data.weather.OpenMeteoParser
 import com.lyldz.rasit.data.weather.OpenMeteoWeatherDataSource
@@ -456,8 +456,8 @@ class TearIntegrityTest {
 
     @Test
     fun repository_cacheWriteFailureDoesNotMaskSuccessfulFetch() = runBlocking {
-        val store = WeatherCacheStore(WriteFailingDataStore())
-        val repository = WeatherRepository(store) { _ ->
+        val store = DataStoreWeatherCacheStore(WriteFailingDataStore())
+        val repository = DefaultWeatherRepository(store) { _ ->
             object : WeatherDataSource {
                 override suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast =
                     forecast(temp = 7.0)
@@ -476,8 +476,8 @@ class TearIntegrityTest {
     fun repository_concurrentRefreshLetsLatestStartedGenerationWin() = runBlocking {
         val gates = mapOf(1 to CompletableDeferred<Unit>(), 2 to CompletableDeferred<Unit>())
         val started = mapOf(1 to CompletableDeferred<Unit>(), 2 to CompletableDeferred<Unit>())
-        val store = WeatherCacheStore(InMemoryPrefsDataStore())
-        val repository = WeatherRepository(store) { settings ->
+        val store = DataStoreWeatherCacheStore(InMemoryPrefsDataStore())
+        val repository = DefaultWeatherRepository(store) { settings ->
             val marker = Regex("m(\\d+)").find(settings.customServerUrl)!!.groupValues[1].toInt()
             GatedSource(marker, started.getValue(marker), gates.getValue(marker))
         }

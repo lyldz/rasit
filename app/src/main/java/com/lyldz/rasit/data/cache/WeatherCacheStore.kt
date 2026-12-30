@@ -13,19 +13,28 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import java.io.IOException
 
-class WeatherCacheStore(private val dataStore: DataStore<Preferences>) {
+/** Hava durumu önbellek deposu sınırı; testlerde sahte uygulama ile değiştirilebilir. */
+interface WeatherCacheStore {
+    suspend fun save(cityId: String, cached: CachedWeather)
+
+    suspend fun load(cityId: String): CachedWeather?
+
+    suspend fun remove(cityId: String)
+}
+
+class DataStoreWeatherCacheStore(private val dataStore: DataStore<Preferences>) : WeatherCacheStore {
 
     init {
         dataStore.ensureCorruptionRecovery()
     }
 
-    suspend fun save(cityId: String, cached: CachedWeather) {
+    override suspend fun save(cityId: String, cached: CachedWeather) {
         dataStore.edit { prefs ->
             prefs[key(cityId)] = WeatherCacheCodec.encode(cached)
         }
     }
 
-    suspend fun load(cityId: String): CachedWeather? {
+    override suspend fun load(cityId: String): CachedWeather? {
         val prefs = try {
             dataStore.data.catch { error ->
                 if (error is IOException) emit(emptyPreferences()) else throw error
@@ -38,7 +47,7 @@ class WeatherCacheStore(private val dataStore: DataStore<Preferences>) {
         return WeatherCacheCodec.decode(prefs.getOrNull(key(cityId)))
     }
 
-    suspend fun remove(cityId: String) {
+    override suspend fun remove(cityId: String) {
         dataStore.edit { prefs -> prefs.remove(key(cityId)) }
     }
 

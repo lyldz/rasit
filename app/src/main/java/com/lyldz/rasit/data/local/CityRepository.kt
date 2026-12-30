@@ -67,28 +67,45 @@ object CityCodec {
     }
 }
 
-class CityRepository(private val dataStore: DataStore<Preferences>) {
+/** Şehir listesi ve seçili şehir deposu sınırı; testlerde sahte uygulama ile değiştirilebilir. */
+interface CityRepository {
+    val cities: Flow<List<SavedCity>>
+    val selectedCityId: Flow<String?>
+
+    /** Şehri ekler; zaten varsa yalnızca seçer. Yeni eklendiyse true döner. */
+    suspend fun addCity(city: SavedCity, select: Boolean = true): Boolean
+
+    suspend fun updateGpsCity(city: SavedCity, select: Boolean = true)
+
+    suspend fun removeCity(id: String)
+
+    /** delta = -1 yukarı, +1 aşağı. */
+    suspend fun moveCity(id: String, delta: Int)
+
+    suspend fun selectCity(id: String)
+}
+
+class DataStoreCityRepository(private val dataStore: DataStore<Preferences>) : CityRepository {
 
     init {
         dataStore.ensureCorruptionRecovery()
     }
 
-    val cities: Flow<List<SavedCity>> = dataStore.data
+    override val cities: Flow<List<SavedCity>> = dataStore.data
         .catch { error ->
             if (error is IOException) emit(emptyPreferences()) else throw error
         }
         .map { CityCodec.decode(it.getOrNull(PrefKeys.SAVED_CITIES)) }
         .distinctUntilChanged()
 
-    val selectedCityId: Flow<String?> = dataStore.data
+    override val selectedCityId: Flow<String?> = dataStore.data
         .catch { error ->
             if (error is IOException) emit(emptyPreferences()) else throw error
         }
         .map { it.getOrNull(PrefKeys.SELECTED_CITY) }
         .distinctUntilChanged()
 
-    /** Şehri ekler; zaten varsa yalnızca seçer. Yeni eklendiyse true döner. */
-    suspend fun addCity(city: SavedCity, select: Boolean = true): Boolean {
+    override suspend fun addCity(city: SavedCity, select: Boolean): Boolean {
         require(Coordinates.isValid(city.latitude, city.longitude)) { "Geçersiz şehir koordinatı" }
         var added = false
         dataStore.edit { prefs ->
@@ -106,7 +123,7 @@ class CityRepository(private val dataStore: DataStore<Preferences>) {
         return added
     }
 
-    suspend fun updateGpsCity(city: SavedCity, select: Boolean = true) {
+    override suspend fun updateGpsCity(city: SavedCity, select: Boolean) {
         require(Coordinates.isValid(city.latitude, city.longitude)) { "Geçersiz şehir koordinatı" }
         dataStore.edit { prefs ->
             val current = CityCodec.decode(prefs.getOrNull(PrefKeys.SAVED_CITIES))
@@ -119,7 +136,7 @@ class CityRepository(private val dataStore: DataStore<Preferences>) {
         }
     }
 
-    suspend fun removeCity(id: String) {
+    override suspend fun removeCity(id: String) {
         dataStore.edit { prefs ->
             val current = CityCodec.decode(prefs.getOrNull(PrefKeys.SAVED_CITIES))
             val next = current.filterNot { it.id == id }
@@ -131,8 +148,7 @@ class CityRepository(private val dataStore: DataStore<Preferences>) {
         }
     }
 
-    /** delta = -1 yukarı, +1 aşağı. */
-    suspend fun moveCity(id: String, delta: Int) {
+    override suspend fun moveCity(id: String, delta: Int) {
         dataStore.edit { prefs ->
             val current = CityCodec.decode(prefs.getOrNull(PrefKeys.SAVED_CITIES)).toMutableList()
             val index = current.indexOfFirst { it.id == id }
@@ -144,7 +160,7 @@ class CityRepository(private val dataStore: DataStore<Preferences>) {
         }
     }
 
-    suspend fun selectCity(id: String) {
+    override suspend fun selectCity(id: String) {
         dataStore.edit { prefs ->
             val current = CityCodec.decode(prefs.getOrNull(PrefKeys.SAVED_CITIES))
             if (current.any { it.id == id }) {

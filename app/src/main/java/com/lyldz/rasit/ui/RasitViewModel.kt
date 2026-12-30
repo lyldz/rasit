@@ -1,14 +1,12 @@
 package com.lyldz.rasit.ui
 
-import android.app.Activity
 import android.app.Application
-import android.os.Bundle
-import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.lyldz.rasit.BuildConfig
 import com.lyldz.rasit.RasitApplication
+import com.lyldz.rasit.di.AppContainer
 import com.lyldz.rasit.data.cache.CacheFreshness
 import com.lyldz.rasit.data.cities.CitySearch
 import com.lyldz.rasit.data.cities.TurkeyCity
@@ -62,10 +60,8 @@ data class RadarState(
     val loadedOnce: Boolean = false
 )
 
-class RasitViewModel(application: Application) : AndroidViewModel(application) {
+class RasitViewModel(private val container: AppContainer) : ViewModel() {
 
-    private val appContext: Application = application
-    private val container = (application as RasitApplication).container
     private val settingsRepository = container.settingsRepository
     private val cityRepository = container.cityRepository
 
@@ -112,28 +108,10 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
     private val updateAttempt = AtomicInteger(0)
     private val selectionRevision = AtomicInteger(0)
     private val searchRevision = AtomicInteger(0)
-    private val foregroundActivities = AtomicInteger(0)
     private var settingsInitialized = false
     private var lastSettings = Settings()
 
-    private val activityLifecycleCallbacks = object : Application.ActivityLifecycleCallbacks {
-        override fun onActivityStarted(activity: Activity) {
-            foregroundActivities.incrementAndGet()
-        }
-
-        override fun onActivityStopped(activity: Activity) {
-            foregroundActivities.updateAndGet { count -> (count - 1).coerceAtLeast(0) }
-        }
-
-        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
-        override fun onActivityResumed(activity: Activity) = Unit
-        override fun onActivityPaused(activity: Activity) = Unit
-        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-        override fun onActivityDestroyed(activity: Activity) = Unit
-    }
-
     init {
-        appContext.registerActivityLifecycleCallbacks(activityLifecycleCallbacks)
         viewModelScope.launch {
             settingsRepository.settings.collect { current ->
                 val relevantChange = settingsInitialized && (
@@ -312,7 +290,7 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
     fun onSearchQueryChange(query: String) {
         searchRevision.incrementAndGet()
         searchJob?.cancel()
-        val local = container.turkeyCities.search(query)
+        val local = container.cityCatalog.search(query)
         _search.value = SearchState(
             query = query,
             localResults = local,
@@ -338,7 +316,7 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
                 val results = source.search(trimmed, 8)
                 if (_search.value.query != query) return@launch
                 val existingIds = cities.value.map { it.id }.toSet()
-                val localNames = container.turkeyCities.search(query, 30)
+                val localNames = container.cityCatalog.search(query, 30)
                     .map { CitySearch.normalize(it.name) }
                     .toSet()
                 val filtered = results.filter {
@@ -395,7 +373,7 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
                 if (point == null || !Coordinates.isValid(point.latitude, point.longitude)) {
                     _message.value = "Konum alınamadı. Şehri listeden seçebilirsiniz."
                 } else {
-                    val nearest = container.turkeyCities.nearest(point.latitude, point.longitude)
+                    val nearest = container.cityCatalog.nearest(point.latitude, point.longitude)
                     val region = nearest?.let {
                         val districtPart = if (it.province != it.name) "${it.name}, ${it.province}" else it.name
                         "$districtPart, Türkiye"
@@ -488,7 +466,7 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
         _radar.update { it.copy(isPlaying = false) }
     }
 
-    private fun isAppInForeground(): Boolean = foregroundActivities.get() > 0
+    private fun isAppInForeground(): Boolean = container.foregroundState.isForeground.value
 
     /** Güncellemeleri GitHub Releases üzerinden denetler; indirme durumundan bağımsız yaşam döngüsü ViewModel'dedir. */
     fun checkForUpdates() {
@@ -503,7 +481,7 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
         val attempt = updateAttempt.incrementAndGet()
         _updateState.value = UpdateUiState.Checking
         updateJob = viewModelScope.launch {
-            val info = Updater.fetchLatest()
+            val info = container.updaterService.fetchLatest()
             if (updateAttempt.get() == attempt) {
                 _updateState.value = when {
                     info == null -> UpdateUiState.Failed(
@@ -532,7 +510,7 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
         _updateState.value = UpdateUiState.Downloading(info, 0L, info.sizeBytes)
         updateJob = viewModelScope.launch {
             try {
-                val result = Updater.download(appContext, info) { done, total ->
+                val result = container.updaterService.download(info) { done, total ->
                     _updateState.update { state ->
                         if (updateAttempt.get() == attempt && state is UpdateUiState.Downloading &&
                             state.info.downloadUrl == info.downloadUrl
@@ -590,7 +568,7 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
             )
             return
         }
-        val launched = runCatching { Updater.install(appContext, apkFile) }.isSuccess
+        val launched = runCatching { container.updaterService.install(apkFile) }.isSuccess
         _updateState.value = if (launched) {
             UpdateUiState.Installing(info, apkFile)
         } else {
@@ -653,11 +631,6 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    override fun onCleared() {
-        appContext.unregisterActivityLifecycleCallbacks(activityLifecycleCallbacks)
-        super.onCleared()
-    }
-
     companion object {
         const val GPS_CITY_ID = "gps"
     }
@@ -666,6 +639,7 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
 class RasitViewModelFactory(private val application: Application) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
-        return RasitViewModel(application) as T
+        val container = (application as RasitApplication).container
+        return RasitViewModel(container) as T
     }
 }
