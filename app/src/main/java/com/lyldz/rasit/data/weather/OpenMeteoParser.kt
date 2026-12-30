@@ -5,6 +5,7 @@ import com.lyldz.rasit.data.model.CurrentWeather
 import com.lyldz.rasit.data.model.DailyPoint
 import com.lyldz.rasit.data.model.Forecast
 import com.lyldz.rasit.data.model.HourlyPoint
+import com.lyldz.rasit.data.model.Minutely15Point
 import com.lyldz.rasit.data.model.RadarFrame
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
@@ -54,7 +55,8 @@ object OpenMeteoParser {
                 longitude = root.optStrictDoubleOrNull("longitude") ?: 0.0,
                 current = current,
                 hourly = parseHourly(root.optJSONObject("hourly")),
-                daily = parseDaily(root.optJSONObject("daily"))
+                daily = parseDaily(root.optJSONObject("daily")),
+                minutely15 = parseMinutely15(root.optJSONObject("minutely_15"))
             )
         } catch (e: WeatherException) {
             throw e
@@ -168,6 +170,38 @@ object OpenMeteoParser {
             )
         }
         return result
+    }
+
+    /**
+     * `minutely_15` bloğunu güvenli ayrıştırır. Blok yoksa/bozuksa `null` döner (veri yok);
+     * blok varsa kısa dizi, null, non-finite veya aralık dışı değerler nokta bazında temizlenir
+     * ve saatlik/günlük tahmini asla etkilemez.
+     */
+    private fun parseMinutely15(minutely: JSONObject?): List<Minutely15Point>? {
+        if (minutely == null) return null
+        return try {
+            val times = minutely.optJSONArray("time") ?: return null
+            val precips = minutely.optJSONArray("precipitation")
+            val probs = minutely.optJSONArray("precipitation_probability")
+            val codes = minutely.optJSONArray("weather_code")
+            val result = ArrayList<Minutely15Point>(times.length())
+            for (i in 0 until times.length()) {
+                val rawTime = times.optStringOrNull(i)?.trim()?.takeIf { it.isNotBlank() } ?: continue
+                val mm = precips.doubleAt(i)?.takeIf { it >= 0.0 }
+                val probability = probs.intAt(i)?.takeIf { it in 0..100 }
+                val code = codes.intAt(i)?.takeIf { it in 0..99 }
+                val point = Minutely15Point(
+                    time = rawTime,
+                    precipitationMm = mm,
+                    precipitationProbability = probability,
+                    weatherCode = code
+                ).sanitized() ?: continue
+                result.add(point)
+            }
+            result
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun JSONObject.requireDouble(key: String): Double =

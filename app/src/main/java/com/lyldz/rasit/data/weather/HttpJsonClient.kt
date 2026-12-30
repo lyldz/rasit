@@ -75,7 +75,8 @@ class HttpJsonClient(
                     continue
                 }
                 if (code !in 200..299) {
-                    throw WeatherException(WeatherError.Server(code))
+                    val errorBody = readErrorSnippet(conn)
+                    throw WeatherException(WeatherError.Server(code, errorBody))
                 }
                 return@withContext readLimited(conn, maxResponseBytes)
             }
@@ -111,9 +112,39 @@ class HttpJsonClient(
         return output.toString(Charsets.UTF_8.name())
     }
 
+    /** Hata gövdesinin yalnız tanılama için sınırlı bir parçasını okur; başarısız olursa null. */
+    private suspend fun readErrorSnippet(
+        connection: HttpURLConnection,
+        limit: Int = ERROR_BODY_SNIPPET_LIMIT
+    ): String? {
+        val stream = try {
+            connection.errorStream
+        } catch (_: IOException) {
+            null
+        } ?: return null
+        return try {
+            stream.use { input ->
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(512)
+                while (output.size() < limit) {
+                    currentCoroutineContext().ensureActive()
+                    val read = input.read(buffer, 0, minOf(buffer.size, limit - output.size()))
+                    if (read < 0) break
+                    output.write(buffer, 0, read)
+                }
+                output.toString(Charsets.UTF_8.name())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IOException) {
+            null
+        }
+    }
+
     companion object {
         const val DEFAULT_MAX_RESPONSE_BYTES: Long = 5L * 1024 * 1024
         const val DEFAULT_MAX_REDIRECTS: Int = 4
+        private const val ERROR_BODY_SNIPPET_LIMIT = 4096
 
         private val KNOWN_API_HOSTS = setOf(
             "api.open-meteo.com",

@@ -9,6 +9,7 @@ import com.lyldz.rasit.data.model.CurrentWeather
 import com.lyldz.rasit.data.model.DailyPoint
 import com.lyldz.rasit.data.model.Forecast
 import com.lyldz.rasit.data.model.HourlyPoint
+import com.lyldz.rasit.data.model.Minutely15Point
 import com.lyldz.rasit.data.model.SavedCity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -144,6 +145,99 @@ class CacheTest {
         assertNull(WeatherCacheCodec.decode(""))
         assertNull(WeatherCacheCodec.decode("bozuk json"))
         assertNull(WeatherCacheCodec.decode("""{"fetchedAt":1}"""))
+    }
+
+    @Test
+    fun cacheCodec_distinguishesOldCacheMissingMinutely15FromZeroRainAndRoundTrips() {
+        // Eski önbellek: forecast içinde minutely_15 anahtarı hiç yok -> "veri yok" (null).
+        val oldRaw = """
+            {"v":1,"fetchedAt":100,"forecast":{
+              "timezone":"Europe/Istanbul","utcOffsetSeconds":10800,"fetchedAt":100,
+              "latitude":41.0,"longitude":29.0,
+              "current":{"time":"2026-12-29T08:30","temperatureC":7,"apparentTemperatureC":6,
+                "precipitationMm":0,"weatherCode":3,"windSpeedKmh":0,"isDay":true},
+              "hourly":[],"daily":[]}}
+        """.trimIndent()
+        val oldDecoded = WeatherCacheCodec.decode(oldRaw)
+        assertNotNull(oldDecoded)
+        assertNull(oldDecoded!!.forecast.minutely15)
+
+        // Sıfır yağışlı gerçek minutely_15 listesi null'dan ayrı tutulur ve round-trip eder.
+        val zeroRainPoints = listOf(
+            Minutely15Point("2026-12-29T08:30", 0.0, 0, 3),
+            Minutely15Point("2026-12-29T08:45", 0.0, 0, 3),
+            Minutely15Point("2026-12-29T09:00", null, 70, null)
+        )
+        val zeroRain = CachedWeather(
+            forecast = sampleForecast(999L).copy(minutely15 = zeroRainPoints),
+            airQuality = null,
+            fetchedAt = 999L
+        )
+        val encoded = WeatherCacheCodec.encode(zeroRain)
+        assertTrue(encoded.contains("minutely_15"))
+        val decoded = WeatherCacheCodec.decode(encoded)
+        assertNotNull(decoded)
+        assertEquals(zeroRain, decoded)
+        assertEquals(zeroRainPoints, decoded!!.forecast.minutely15)
+        assertNotNull(decoded.forecast.minutely15)
+        assertTrue(decoded.forecast.minutely15!!.all { it.precipitationMm == 0.0 || it.precipitationMm == null })
+
+        // minutely_15 null ise anahtar yazılmaz; decode tekrar null döner.
+        val withoutMinutely = CachedWeather(
+            forecast = sampleForecast(1000L),
+            airQuality = null,
+            fetchedAt = 1000L
+        )
+        val encodedWithout = WeatherCacheCodec.encode(withoutMinutely)
+        assertFalse(encodedWithout.contains("minutely_15"))
+        assertNull(WeatherCacheCodec.decode(encodedWithout)!!.forecast.minutely15)
+    }
+
+    @Test
+    fun cacheCodec_sanitizesCorruptMinutely15WithoutBreakingHourlyOrDaily() {
+        val raw = """
+            {"v":1,"fetchedAt":100,"forecast":{
+              "timezone":"Europe/Istanbul","utcOffsetSeconds":10800,"fetchedAt":100,
+              "latitude":41.0,"longitude":29.0,
+              "current":{"time":"2026-12-29T08:30","temperatureC":7,"apparentTemperatureC":6,
+                "precipitationMm":0,"weatherCode":3,"windSpeedKmh":0,"isDay":true},
+              "hourly":[{"time":"2026-12-29T08:00","temperatureC":6.5,
+                "precipitationProbability":40,"precipitationMm":0.1,"weatherCode":61,"isDay":true}],
+              "daily":[{"date":"2026-12-29","weatherCode":61,"tempMaxC":10.0,"tempMinC":5.0}],
+              "minutely_15":[
+                {"time":"bozuk","precipitationMm":1.0},
+                {"time":"2026-12-29T08:30","precipitationMm":-1.0,
+                 "precipitationProbability":150,"weatherCode":999},
+                {"time":"2026-12-29T08:45","precipitationMm":0.0,
+                 "precipitationProbability":0,"weatherCode":3},
+                "gecersiz"
+              ]}}
+        """.trimIndent()
+        val decoded = WeatherCacheCodec.decode(raw)
+        assertNotNull(decoded)
+        val forecast = decoded!!.forecast
+        assertEquals(1, forecast.hourly.size)
+        assertEquals(61, forecast.hourly[0].weatherCode)
+        assertEquals(1, forecast.daily.size)
+        assertEquals(61, forecast.daily[0].weatherCode)
+        assertEquals(
+            listOf(Minutely15Point("2026-12-29T08:45", 0.0, 0, 3)),
+            forecast.minutely15
+        )
+
+        val nonFinite = CachedWeather(
+            forecast = sampleForecast(1L).copy(
+                minutely15 = listOf(Minutely15Point("2026-12-29T08:30", Double.NaN, 0, 3))
+            ),
+            airQuality = null,
+            fetchedAt = 1L
+        )
+        try {
+            WeatherCacheCodec.encode(nonFinite)
+            org.junit.Assert.fail("Sonlu olmayan minutely_15 değeri kodlanmamalıydı")
+        } catch (_: IllegalArgumentException) {
+            // beklenen
+        }
     }
 
     @Test

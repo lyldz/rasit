@@ -4,6 +4,8 @@ import com.lyldz.rasit.data.model.AirQuality
 import com.lyldz.rasit.data.model.Forecast
 import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.model.WeatherDataSource
+import com.lyldz.rasit.data.model.WeatherError
+import com.lyldz.rasit.data.model.WeatherException
 import com.lyldz.rasit.util.Coordinates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -30,7 +32,18 @@ class OpenMeteoWeatherDataSource(
 
     override suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast =
         withContext(Dispatchers.IO) {
-            val body = http.get(buildForecastUrl(latitude, longitude))
+            val body = try {
+                http.get(buildForecastUrl(latitude, longitude, includeMinutely15 = true))
+            } catch (e: WeatherException) {
+                if (isMinutely15Unsupported(e.error)) {
+                    // Yalnız sunucu minutely_15 parametresini açıkça reddettiğinde bir kez
+                    // saatlik/dakikalık olmayan pencereyle yeniden iste. Ağ/timeout/5xx
+                    // hataları mevcut akışa bırakılır.
+                    http.get(buildForecastUrl(latitude, longitude, includeMinutely15 = false))
+                } else {
+                    throw e
+                }
+            }
             OpenMeteoParser.parseForecast(body, now())
         }
 
@@ -40,7 +53,11 @@ class OpenMeteoWeatherDataSource(
             OpenMeteoParser.parseAirQuality(body)
         }
 
-    fun buildForecastUrl(latitude: Double, longitude: Double): String {
+    fun buildForecastUrl(
+        latitude: Double,
+        longitude: Double,
+        includeMinutely15: Boolean = true
+    ): String {
         require(Coordinates.isValid(latitude, longitude)) { "Geçersiz koordinat" }
         val lat = String.format(Locale.ROOT, "%.4f", latitude)
         val lon = String.format(Locale.ROOT, "%.4f", longitude)
@@ -51,11 +68,18 @@ class OpenMeteoWeatherDataSource(
             append("&current=").append(CURRENT_FIELDS)
             append("&hourly=").append(HOURLY_FIELDS)
             append("&daily=").append(DAILY_FIELDS)
+            if (includeMinutely15) append("&minutely_15=").append(MINUTELY_15_FIELDS)
             append("&timezone=auto")
             append("&forecast_days=10")
             append("&wind_speed_unit=kmh")
             append("&models=").append(model)
         }
+    }
+
+    private fun isMinutely15Unsupported(error: WeatherError): Boolean {
+        if (error !is WeatherError.Server || error.code != 400) return false
+        val body = error.responseBody ?: return false
+        return body.contains("minutely_15", ignoreCase = true)
     }
 
     fun buildAirQualityUrl(latitude: Double, longitude: Double): String {
@@ -86,6 +110,9 @@ class OpenMeteoWeatherDataSource(
             "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum," +
                 "precipitation_probability_max,sunrise,sunset,uv_index_max," +
                 "wind_speed_10m_max,wind_gusts_10m_max"
+
+        const val MINUTELY_15_FIELDS =
+            "precipitation,precipitation_probability,weather_code"
 
         const val AIR_QUALITY_FIELDS =
             "european_aqi,pm2_5,pm10,ozone,nitrogen_dioxide,alder_pollen,birch_pollen," +
