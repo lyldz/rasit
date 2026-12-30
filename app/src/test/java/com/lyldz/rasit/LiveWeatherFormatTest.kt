@@ -1,6 +1,7 @@
 package com.lyldz.rasit
 
 import com.lyldz.rasit.alerts.LiveWeatherFormat
+import com.lyldz.rasit.alerts.LiveWeatherProgressMode
 import com.lyldz.rasit.data.model.CurrentWeather
 import com.lyldz.rasit.data.model.DailyPoint
 import com.lyldz.rasit.data.model.Forecast
@@ -110,11 +111,14 @@ class LiveWeatherFormatTest {
         assertEquals("15:00", content.rainClock)
         assertEquals(70, content.rainProbability)
         assertEquals(100, content.progressMax)
-        assertEquals(60, content.progress)
+        assertEquals(LiveWeatherProgressMode.RAIN_COUNTDOWN, content.progressMode)
+        assertEquals(150L, content.rainEtaMinutes)
+        assertEquals(58, content.progress)
         assertTrue(content.text.contains("Hissedilen 12°"))
         assertTrue(content.text.contains("En yüksek 18°"))
         assertTrue(content.text.contains("En düşük 8°"))
         assertTrue(content.text.contains("Yağış 15:00 · %70"))
+        assertTrue(content.text.contains("Yağışa 2 sa 30 dk"))
     }
 
     @Test
@@ -227,8 +231,10 @@ class LiveWeatherFormatTest {
             settings = Settings(tempUnit = TempUnit.FAHRENHEIT, rainThresholdPercent = 50)
         )
         assertEquals("Ankara · Parçalı bulutlu · Yağış 13:00", content.title)
-        assertEquals("57°", content.shortCriticalText)
+        assertEquals("30 dk", content.shortCriticalText)
+        assertTrue(content.shortCriticalText.length <= 7)
         assertTrue(content.text.contains("Hissedilen 54°"))
         assertTrue(content.text.contains("Yağış 13:00 · %80"))
+        assertTrue(content.text.contains("Yağışa 30 dk"))
     }
 }

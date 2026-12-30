@@ -18,13 +18,40 @@ import com.lyldz.rasit.R
  * gizli `miui.focus.*` meta verisi yoktur):
  * - Android 16 (36.0): `Notification.ProgressStyle` + `setColorized(true)` + `android.requestPromotedOngoing` extra.
  * - Android 16 QPR / 17 (36.1+): `setRequestPromotedOngoing(true)` + `setColorized(false)`.
- * - Her iki yolda da `shortCriticalText` ≤ 7 karakter (ör. "14°"), detay `contentText`'tedir.
+ * - Her iki yolda da `shortCriticalText` ≤ 7 karakterdir (ör. "14°", "20 dk", "1 sa"); detay `contentText`'tedir.
+ * - `ProgressStyle` çubuğu yaklaşan yağışta geri sayımı, yağış yoksa gün içi sıcaklık konumunu gösterir.
  * API < 36 ve builder hatasında sessiz, sürekli, düşük öncelikli bildirime düşer.
  */
 object LiveWeatherNotification {
     const val LIVE_NOTIFICATION_ID = 2200
     const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
     private const val ACCENT_COLOR = 0xFF285875.toInt()
+
+    /** API 36+ promoted bildirim dallarının saf bayrakları (test edilebilir). */
+    data class PromotedApiFlags(
+        val colorized: Boolean,
+        val useLegacyExtra: Boolean,
+        val requestPromotedOngoing: Boolean
+    )
+
+    /**
+     * Android 16 (36.0) renkli adacık + platform extra anahtarı; Android 16 QPR / 17
+     * (36.1+) standart promoted ongoing API dalı. HyperOS 3 her iki dalda da desteklenir.
+     */
+    fun promotedApiFlags(sdkFull: Int): PromotedApiFlags =
+        if (sdkFull < Build.VERSION_CODES_FULL.BAKLAVA_1) {
+            PromotedApiFlags(
+                colorized = true,
+                useLegacyExtra = true,
+                requestPromotedOngoing = false
+            )
+        } else {
+            PromotedApiFlags(
+                colorized = false,
+                useLegacyExtra = false,
+                requestPromotedOngoing = true
+            )
+        }
 
     fun canPostPromoted(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) return false
@@ -70,7 +97,7 @@ object LiveWeatherNotification {
         .setAutoCancel(false)
         .setPriority(NotificationCompat.PRIORITY_LOW)
         .setCategory(NotificationCompat.CATEGORY_STATUS)
-        .setProgress(content.progressMax, content.progress, false)
+        .setProgress(content.progressMax, LiveWeatherFormat.clampProgress(content.progress), false)
         .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
         .build()
 
@@ -101,7 +128,8 @@ object LiveWeatherNotification {
             val style = Notification.ProgressStyle()
                 .setStyledByProgress(true)
                 .setProgressSegments(segments)
-                .setProgress(content.progress)
+                .setProgress(LiveWeatherFormat.clampProgress(content.progress))
+            val flags = promotedApiFlags(Build.VERSION.SDK_INT_FULL)
             val builder = Notification.Builder(context, channelId)
                 .setSmallIcon(R.drawable.ic_stat_rasit)
                 .setContentTitle(content.title)
@@ -113,17 +141,23 @@ object LiveWeatherNotification {
                 .setAutoCancel(false)
                 .setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setStyle(style)
-                .setShortCriticalText(content.shortCriticalText)
-            if (Build.VERSION.SDK_INT_FULL < Build.VERSION_CODES_FULL.BAKLAVA_1) {
+                .setShortCriticalText(
+                    LiveWeatherFormat.truncateShortText(content.shortCriticalText)
+                )
+            if (flags.useLegacyExtra) {
                 // Android 16 (36.0): HyperOS 3 renkli canlı adacık + platform extra anahtarı.
-                builder.setColorized(true)
+                builder.setColorized(flags.colorized)
                 builder.addExtras(Bundle().apply {
                     putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, promote)
                 })
             } else {
                 // Android 16 QPR / 17 (36.1+): standart promoted ongoing API.
-                builder.setColorized(false)
-                builder.setRequestPromotedOngoing(promote)
+                builder.setColorized(flags.colorized)
+                if (flags.requestPromotedOngoing &&
+                    Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1
+                ) {
+                    builder.setRequestPromotedOngoing(promote)
+                }
             }
             return builder.build()
         }

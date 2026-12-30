@@ -2,6 +2,8 @@
     <string name="app_name">Rasıt</string>
     <string name="widget_small_label">Rasıt Küçük</string>
     <string name="widget_medium_label">Rasıt Orta</string>
+    <string name="widget_curve_label">Rasıt Saatlik Eğri</string>
     <string name="widget_small_description">Anlık sıcaklık, durum ve şehir</string>
     <string name="widget_medium_description">Anlık sıcaklık ve önümüzdeki saatler</string>
+    <string name="widget_curve_description">Önümüzdeki 6 saatlik sıcaklık eğrisi ve yağış özeti</string>
 </resources>
