@@ -91,6 +91,7 @@ import com.lyldz.rasit.ui.components.WeatherGlyph
 import com.lyldz.rasit.ui.theme.LocalRasitPalette
 import com.lyldz.rasit.ui.theme.LocalReducedMotion
 import com.lyldz.rasit.ui.theme.tnum
+import com.lyldz.rasit.util.ForecastTransparency
 import com.lyldz.rasit.util.TimeFormat
 import com.lyldz.rasit.util.Units
 import com.lyldz.rasit.util.WeatherCodes
@@ -392,7 +393,9 @@ private fun HomeContent(
                 item(key = "metrics") { MetricsGrid(forecast, settings, onMetricClick) }
                 item(key = "sun") { SunArc(forecast) }
                 item(key = "air") { AirQualitySection(cached) }
-                item(key = "footer") { AttributionFooter() }
+                item(key = "footer") {
+                    AttributionFooter(settings, cached.fetchedAt, forecast.utcOffsetSeconds)
+                }
             }
         }
     } else {
@@ -412,7 +415,9 @@ private fun HomeContent(
             item(key = "hourly") { HourlySection(forecast, settings) }
             item(key = "daily") { DailySection(forecast, settings, onDayClick) }
             item(key = "air") { AirQualitySection(cached) }
-            item(key = "footer") { AttributionFooter() }
+            item(key = "footer") {
+                AttributionFooter(settings, cached.fetchedAt, forecast.utcOffsetSeconds)
+            }
         }
     }
 }
@@ -1066,15 +1071,31 @@ private fun PollutantColumn(label: String, value: Double?, modifier: Modifier = 
 }
 
 @Composable
-private fun AttributionFooter() {
+private fun AttributionFooter(settings: Settings, fetchedAt: Long, utcOffsetSeconds: Int) {
     val palette = LocalRasitPalette.current
+    val now = System.currentTimeMillis()
+    val transparency = ForecastTransparency.footerLine(settings, fetchedAt, utcOffsetSeconds, now)
+    val transparencyDescription =
+        ForecastTransparency.footerDescription(settings, fetchedAt, utcOffsetSeconds, now)
     Column(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
         Hairline()
         Spacer(Modifier.height(12.dp))
         Text(
+            text = transparency,
+            style = MaterialTheme.typography.labelSmall.tnum(),
+            color = palette.muted,
+            softWrap = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = transparencyDescription }
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
             text = "Hava verisi: Open-Meteo · CC BY 4.0",
             style = MaterialTheme.typography.labelSmall,
-            color = palette.muted
+            color = palette.muted,
+            softWrap = true,
+            modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(2.dp))
         Text(
