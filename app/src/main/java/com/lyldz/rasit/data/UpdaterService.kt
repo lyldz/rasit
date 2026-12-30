@@ -1,9 +1,11 @@
 package com.lyldz.rasit.data
 
 import android.content.Context
-import java.io.File
 
-/** Uygulama içi güncelleyici sınırı; testlerde ağ/kurulum olmadan sahte uygulama verilebilir. */
+/**
+ * Güncelleme denetimi/indirme sınırı; testlerde ağ olmadan sahte uygulama verilebilir.
+ * APK kurulum intenti Android katmanını gerektirdiği için Activity/UI katmanında başlatılır.
+ */
 interface UpdaterService {
     suspend fun fetchLatest(): UpdateInfo?
 
@@ -11,8 +13,6 @@ interface UpdaterService {
         info: UpdateInfo,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): DownloadResult
-
-    fun install(apkFile: File)
 }
 
 class AndroidUpdaterService(private val context: Context) : UpdaterService {
@@ -22,8 +22,4 @@ class AndroidUpdaterService(private val context: Context) : UpdaterService {
         info: UpdateInfo,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): DownloadResult = Updater.download(context, info, onProgress)
-
-    override fun install(apkFile: File) {
-        Updater.install(context, apkFile)
-    }
 }
