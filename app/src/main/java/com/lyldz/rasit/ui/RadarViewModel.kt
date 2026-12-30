@@ -10,6 +10,9 @@ import com.lyldz.rasit.data.model.SavedCity
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
 import com.lyldz.rasit.di.AppContainer
+import com.lyldz.rasit.radar.RadarError
+import com.lyldz.rasit.radar.RadarException
+import com.lyldz.rasit.radar.toWeatherError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,8 +30,13 @@ data class RadarState(
     val isPlaying: Boolean = false,
     val isLoading: Boolean = false,
     val error: WeatherError? = null,
-    val loadedOnce: Boolean = false
-)
+    val loadedOnce: Boolean = false,
+    val radarError: RadarError? = null
+) {
+    /** Uzun `Retry-After` beklemesinin bitiş zamanı; PR-2 UI geri sayımı için hazırdır. */
+    val cooldownUntilEpochMs: Long?
+        get() = (radarError as? RadarError.RateLimited)?.cooldownUntilEpochMs
+}
 
 /** Radar ekranı: yağış katmanı kareleri, seçili kare, yükleme ve oynatma kontrolü. */
 class RadarViewModel(
@@ -52,10 +60,14 @@ class RadarViewModel(
     fun loadRadar(force: Boolean = false) {
         if (!force && (_radar.value.loadedOnce || _radar.value.isLoading)) return
         radarJob?.cancel()
-        _radar.update { it.copy(isLoading = true, error = null) }
+        _radar.update { it.copy(isLoading = true, error = null, radarError = null) }
         radarJob = viewModelScope.launch {
             try {
                 val frames = tileSource.fetchFrames()
+                if (frames.isEmpty()) {
+                    applyRadarFailure(RadarError.Parse)
+                    return@launch
+                }
                 val previousTime = _radar.value.frames.getOrNull(_radar.value.selectedIndex)?.timeSeconds
                 val keptIndex = if (previousTime != null) {
                     frames.indexOfFirst { it.timeSeconds == previousTime }
@@ -69,15 +81,33 @@ class RadarViewModel(
                     isPlaying = false,
                     isLoading = false,
                     error = null,
-                    loadedOnce = true
+                    loadedOnce = true,
+                    radarError = null
                 )
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: RadarException) {
+                applyRadarFailure(e.error)
             } catch (e: WeatherException) {
-                _radar.update { it.copy(isLoading = false, error = e.error, loadedOnce = true) }
+                applyRadarFailure(RadarError.fromWeatherError(e.error))
             } catch (_: Exception) {
-                _radar.update { it.copy(isLoading = false, error = WeatherError.Network, loadedOnce = true) }
+                applyRadarFailure(RadarError.Network)
             }
+        }
+    }
+
+    /**
+     * Yenileme hatasında mevcut `frames`/`selectedIndex` korunur; böylece son geçerli
+     * zaman çizelgesi silinmez ve hata "yağış yok" (Empty) durumuna düşmez.
+     */
+    private fun applyRadarFailure(error: RadarError) {
+        _radar.update {
+            it.copy(
+                isLoading = false,
+                error = error.toWeatherError(),
+                loadedOnce = true,
+                radarError = error
+            )
         }
     }
 

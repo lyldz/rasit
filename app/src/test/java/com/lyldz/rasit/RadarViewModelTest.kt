@@ -6,6 +6,10 @@ import androidx.lifecycle.viewModelScope
 import com.lyldz.rasit.data.model.RadarFrame
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
+import com.lyldz.rasit.radar.RadarError
+import com.lyldz.rasit.radar.RadarException
+import com.lyldz.rasit.radar.RadarOverlay
+import com.lyldz.rasit.radar.RadarUiPolicy
 import com.lyldz.rasit.ui.RadarViewModel
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -136,6 +140,140 @@ class RadarViewModelTest {
             assertEquals(WeatherError.Network, vm.radar.value.error)
             assertTrue(vm.radar.value.loadedOnce)
             assertEquals(2, deps.radar.fetchCount.get())
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun loadRadar_rateLimitFailure_preservesLastValidPastScheduleAndIsNotShownAsEmpty() = vmTest {
+        val deps = TestContainer(cities = FakeCityRepository(listOf(testCity("a", "A"))))
+        deps.radar.frames = listOf(frame(100), frame(200), frame(300))
+        val vm = deps.radarViewModel()
+        try {
+            advanceUntilIdle()
+            vm.loadRadar()
+            advanceUntilIdle()
+            vm.selectRadarFrame(1)
+            val before = vm.radar.value
+            assertEquals(listOf(100L, 200L, 300L), before.frames.map { it.timeSeconds })
+            assertEquals(1, before.selectedIndex)
+
+            val cooldownUntil = 1_700_000_120_000L
+            deps.radar.failure = RadarException(
+                RadarError.RateLimited(retryAfterSeconds = 120L, retryAfterEpochMs = cooldownUntil)
+            )
+            vm.loadRadar(force = true)
+            advanceUntilIdle()
+
+            val after = vm.radar.value
+            assertEquals(listOf(100L, 200L, 300L), after.frames.map { it.timeSeconds })
+            assertEquals(1, after.selectedIndex)
+            assertTrue(after.loadedOnce)
+            assertFalse(after.isLoading)
+            assertEquals(WeatherError.Server(429), after.error)
+            assertEquals(
+                RadarError.RateLimited(retryAfterSeconds = 120L, retryAfterEpochMs = cooldownUntil),
+                after.radarError
+            )
+            assertEquals(cooldownUntil, after.cooldownUntilEpochMs)
+            assertEquals(
+                RadarOverlay.NONE,
+                RadarUiPolicy.overlay(
+                    mapError = null,
+                    apiError = after.error,
+                    isLoading = after.isLoading,
+                    frameCount = after.frames.size,
+                    loadedOnce = after.loadedOnce
+                )
+            )
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun loadRadar_networkFailure_preservesLastValidPastSchedule() = vmTest {
+        val deps = TestContainer(cities = FakeCityRepository(listOf(testCity("a", "A"))))
+        deps.radar.frames = listOf(frame(100), frame(200), frame(300))
+        val vm = deps.radarViewModel()
+        try {
+            advanceUntilIdle()
+            vm.loadRadar()
+            advanceUntilIdle()
+            vm.selectRadarFrame(0)
+
+            deps.radar.failure = RadarException(RadarError.Offline)
+            vm.loadRadar(force = true)
+            advanceUntilIdle()
+
+            val state = vm.radar.value
+            assertEquals(listOf(100L, 200L, 300L), state.frames.map { it.timeSeconds })
+            assertEquals(0, state.selectedIndex)
+            assertEquals(RadarError.Offline, state.radarError)
+            assertEquals(WeatherError.Network, state.error)
+            assertTrue(state.loadedOnce)
+            assertFalse(state.isLoading)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun loadRadar_initialRateLimitFailure_showsApiErrorNotEmpty() = vmTest {
+        val deps = TestContainer(cities = FakeCityRepository(listOf(testCity("a", "A"))))
+        deps.radar.failure = RadarException(
+            RadarError.RateLimited(retryAfterSeconds = 30L, retryAfterEpochMs = 1_700_000_030_000L)
+        )
+        val vm = deps.radarViewModel()
+        try {
+            advanceUntilIdle()
+            vm.loadRadar()
+            advanceUntilIdle()
+
+            val state = vm.radar.value
+            assertTrue(state.frames.isEmpty())
+            assertEquals(WeatherError.Server(429), state.error)
+            assertTrue(state.radarError is RadarError.RateLimited)
+            assertTrue(state.loadedOnce)
+            assertFalse(state.isLoading)
+            assertEquals(
+                RadarOverlay.API_ERROR,
+                RadarUiPolicy.overlay(
+                    mapError = null,
+                    apiError = state.error,
+                    isLoading = state.isLoading,
+                    frameCount = state.frames.size,
+                    loadedOnce = state.loadedOnce
+                )
+            )
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun loadRadar_emptyManifest_keepsPreviousFramesAndReportsParseError() = vmTest {
+        val deps = TestContainer(cities = FakeCityRepository(listOf(testCity("a", "A"))))
+        deps.radar.frames = listOf(frame(100), frame(200), frame(300))
+        val vm = deps.radarViewModel()
+        try {
+            advanceUntilIdle()
+            vm.loadRadar()
+            advanceUntilIdle()
+            vm.selectRadarFrame(1)
+
+            deps.radar.frames = emptyList()
+            vm.loadRadar(force = true)
+            advanceUntilIdle()
+
+            val state = vm.radar.value
+            assertEquals(listOf(100L, 200L, 300L), state.frames.map { it.timeSeconds })
+            assertEquals(1, state.selectedIndex)
+            assertEquals(WeatherError.Parse, state.error)
+            assertEquals(RadarError.Parse, state.radarError)
+            assertTrue(state.loadedOnce)
+            assertFalse(state.isLoading)
         } finally {
             vm.viewModelScope.cancel()
         }

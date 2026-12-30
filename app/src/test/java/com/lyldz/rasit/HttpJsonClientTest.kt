@@ -2,7 +2,11 @@ package com.lyldz.rasit
 
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
+import com.lyldz.rasit.data.weather.HttpOfflineException
+import com.lyldz.rasit.data.weather.HttpRateLimitException
 import com.lyldz.rasit.data.weather.HttpJsonClient
+import com.lyldz.rasit.data.weather.RetryAfter
+import com.lyldz.rasit.data.weather.RetryAfterParser
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -17,8 +21,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.URL
+import java.time.Instant
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -348,6 +354,156 @@ class HttpJsonClientTest {
             release.countDown()
             server.stop(0)
             (server.executor as? ExecutorService)?.shutdownNow()
+        }
+    }
+
+    @Test
+    fun retryAfterParser_handlesSecondsHttpDatePastMalformedAndOverflow() {
+        val now = Instant.parse("2015-10-21T07:26:00Z").toEpochMilli()
+
+        assertEquals(RetryAfter(120L, now + 120_000L), RetryAfterParser.parse("120", now))
+        assertEquals(RetryAfter(0L, now), RetryAfterParser.parse("0", now))
+        assertEquals(RetryAfter(120L, now + 120_000L), RetryAfterParser.parse(" 120 ", now))
+
+        val futureDate = Instant.parse("2015-10-21T07:28:00Z").toEpochMilli()
+        assertEquals(
+            RetryAfter(120L, futureDate),
+            RetryAfterParser.parse("Wed, 21 Oct 2015 07:28:00 GMT", now)
+        )
+
+        val past = Instant.parse("2015-10-21T07:20:00Z").toEpochMilli()
+        assertEquals(RetryAfter(0L, past), RetryAfterParser.parse("Wed, 21 Oct 2015 07:20:00 GMT", now))
+
+        // Negatif, bozuk, boş ve Long taşması güvenle yok sayılır.
+        assertEquals(null, RetryAfterParser.parse("-10", now))
+        assertEquals(null, RetryAfterParser.parse("+10", now))
+        assertEquals(null, RetryAfterParser.parse("12.5", now))
+        assertEquals(null, RetryAfterParser.parse("not-a-date", now))
+        assertEquals(null, RetryAfterParser.parse("Wed, 21 Oct 2015 07:28:00", now))
+        assertEquals(null, RetryAfterParser.parse("", now))
+        assertEquals(null, RetryAfterParser.parse("   ", now))
+        assertEquals(null, RetryAfterParser.parse(null, now))
+        assertEquals(null, RetryAfterParser.parse("9223372036854775808", now))
+
+        // Long sınırındaki aşırı değer taşmadan doyurulur.
+        val huge = RetryAfterParser.parse("9223372036854775807", now)
+        assertEquals(Long.MAX_VALUE, huge?.retryAfterSeconds)
+        assertEquals(Long.MAX_VALUE, huge?.retryAfterEpochMs)
+    }
+
+    @Test
+    fun get_http429_exposesStructuredRetryAfterSecondsAndBody() = runBlocking {
+        val now = 1_700_000_000_000L
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/limited") { exchange ->
+            exchange.responseHeaders.add("Retry-After", "120")
+            val bytes = "slow down".toByteArray(Charsets.UTF_8)
+            exchange.sendResponseHeaders(429, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val client = localClient(port, nowMs = { now })
+            try {
+                client.get("http://127.0.0.1:$port/limited")
+                fail("HTTP 429 HttpRateLimitException döndürmeliydi")
+            } catch (e: HttpRateLimitException) {
+                assertEquals(120L, e.retryAfterSeconds)
+                assertEquals(now + 120_000L, e.retryAfterEpochMs)
+                assertEquals("slow down", e.responseBody)
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun get_http429_exposesHttpDateRetryAfter() = runBlocking {
+        val now = Instant.parse("2015-10-21T07:26:00Z").toEpochMilli()
+        val expectedEpochMs = Instant.parse("2015-10-21T07:28:00Z").toEpochMilli()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/limited") { exchange ->
+            exchange.responseHeaders.add("Retry-After", "Wed, 21 Oct 2015 07:28:00 GMT")
+            exchange.sendResponseHeaders(429, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val client = localClient(port, nowMs = { now })
+            try {
+                client.get("http://127.0.0.1:$port/limited")
+                fail("HTTP 429 HttpRateLimitException döndürmeliydi")
+            } catch (e: HttpRateLimitException) {
+                assertEquals(120L, e.retryAfterSeconds)
+                assertEquals(expectedEpochMs, e.retryAfterEpochMs)
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun get_http429_withoutRetryAfterStillCarriesNoWaitInfo() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/limited") { exchange ->
+            exchange.sendResponseHeaders(429, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val client = localClient(port)
+            try {
+                client.get("http://127.0.0.1:$port/limited")
+                fail("HTTP 429 HttpRateLimitException döndürmeliydi")
+            } catch (e: HttpRateLimitException) {
+                assertEquals(null, e.retryAfterSeconds)
+                assertEquals(null, e.retryAfterEpochMs)
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun get_unknownHost_isDistinguishedAsOfflineException() = runBlocking {
+        val client = HttpJsonClient(
+            initialUrlValidator = { true },
+            redirectValidator = { _, _ -> false },
+            openConnection = { url -> OfflineConnection(url) }
+        )
+        try {
+            client.get("https://offline.example/weather-maps.json")
+            fail("Çevrimdışı durum HttpOfflineException döndürmeliydi")
+        } catch (e: HttpOfflineException) {
+            assertTrue(e.message.orEmpty().contains("bağlantı", ignoreCase = true))
+        }
+    }
+
+    private fun localClient(
+        port: Int,
+        nowMs: () -> Long = System::currentTimeMillis
+    ) = HttpJsonClient(
+        initialUrlValidator = { it.host == "127.0.0.1" && it.port == port },
+        redirectValidator = { _, target ->
+            target.protocol == "http" && target.host == "127.0.0.1" && target.port == port
+        },
+        nowMs = nowMs
+    )
+
+    private class OfflineConnection(url: URL) : HttpURLConnection(url) {
+        override fun connect() {
+            throw java.net.UnknownHostException("offline")
+        }
+
+        override fun disconnect() = Unit
+
+        override fun usingProxy(): Boolean = false
+
+        override fun getResponseCode(): Int {
+            throw java.net.UnknownHostException("offline")
         }
     }
 }

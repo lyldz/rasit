@@ -24,6 +24,9 @@ import java.net.UnknownHostException
  * - Yönlendirmeler elle izlenir (en fazla 4 adım); hedef host ilk host veya bilinen
  *   Open-Meteo / RainViewer hostlarından biri olmalıdır.
  * - Okunan yanıt gövdesi 5 MB ile sınırlıdır; aşılırsa `WeatherError.Parse` döner.
+ * - HTTP 429 yanıtı `Retry-After` bilgisiyle birlikte [HttpRateLimitException] olarak
+ *   taşınır; DNS çözümlemesi başarısız olduğunda (çevrimdışı) [HttpOfflineException]
+ *   döner. Diğer HTTP hataları `WeatherError.Server` olarak kalır.
  * - İptalde bağlantı çağıran thread'i bloklamadan daemon iş parçacığında kapatılır;
  *   gövde okuması ayrı okuyucu thread'den kanal ile beslendiği için iptal anında
  *   çağıran coroutine beklemeden sonlanır; `CancellationException` yutulmaz.
@@ -34,7 +37,9 @@ class HttpJsonClient(
     private val maxResponseBytes: Long = DEFAULT_MAX_RESPONSE_BYTES,
     private val maxRedirects: Int = DEFAULT_MAX_REDIRECTS,
     private val initialUrlValidator: (URL) -> Boolean = ::isAllowedInitialUrl,
-    private val redirectValidator: (URL, URL) -> Boolean = ::isAllowedRedirectUrl
+    private val redirectValidator: (URL, URL) -> Boolean = ::isAllowedRedirectUrl,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+    private val openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }
 ) {
 
     suspend fun get(url: String): String = withContext(Dispatchers.IO) {
@@ -48,7 +53,7 @@ class HttpJsonClient(
             var redirects = 0
             while (true) {
                 currentCoroutineContext().ensureActive()
-                val conn = (current.openConnection() as HttpURLConnection).apply {
+                val conn = openConnection(current).apply {
                     requestMethod = "GET"
                     connectTimeout = connectTimeoutMs
                     readTimeout = readTimeoutMs
@@ -74,6 +79,18 @@ class HttpJsonClient(
                     redirects++
                     continue
                 }
+                if (code == 429) {
+                    val errorBody = readErrorSnippet(conn)
+                    val retryAfter = RetryAfterParser.parse(
+                        header = conn.getHeaderField("Retry-After"),
+                        nowEpochMs = nowMs()
+                    )
+                    throw HttpRateLimitException(
+                        retryAfterSeconds = retryAfter?.retryAfterSeconds,
+                        retryAfterEpochMs = retryAfter?.retryAfterEpochMs,
+                        responseBody = errorBody
+                    )
+                }
                 if (code !in 200..299) {
                     val errorBody = readErrorSnippet(conn)
                     throw WeatherException(WeatherError.Server(code, errorBody))
@@ -86,8 +103,8 @@ class HttpJsonClient(
             throw e
         } catch (e: CancellationException) {
             throw e
-        } catch (_: UnknownHostException) {
-            throw WeatherException(WeatherError.Network)
+        } catch (e: UnknownHostException) {
+            throw HttpOfflineException(e)
         } catch (_: IOException) {
             currentCoroutineContext().ensureActive()
             throw WeatherException(WeatherError.Network)

@@ -7,6 +7,7 @@ import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.model.WeatherDataSource
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
+import com.lyldz.rasit.data.weather.HttpRateLimitException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -84,6 +85,8 @@ class DefaultWeatherRepository(
                 result = snapshot
             }
             RefreshOutcome(result, null)
+        } catch (e: HttpRateLimitException) {
+            RefreshOutcome(previous, WeatherError.Server(429, e.responseBody))
         } catch (e: WeatherException) {
             RefreshOutcome(previous, e.error)
         } catch (e: CancellationException) {
