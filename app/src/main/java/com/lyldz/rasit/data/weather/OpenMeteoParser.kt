@@ -97,6 +97,7 @@ object OpenMeteoParser {
         if (hourly == null) return emptyList()
         val times = hourly.optJSONArray("time") ?: return emptyList()
         val temps = hourly.optJSONArray("temperature_2m")
+        val apparents = hourly.optJSONArray("apparent_temperature")
         val probs = hourly.optJSONArray("precipitation_probability")
         val precips = hourly.optJSONArray("precipitation")
         val codes = hourly.optJSONArray("weather_code")
@@ -126,7 +127,8 @@ object OpenMeteoParser {
                     windSpeedKmh = winds.doubleAt(i),
                     windGustsKmh = gusts.doubleAt(i),
                     isDay = dayFlags.intAt(i)?.let { it == 1 } ?: true,
-                    pressureHpa = pressures.doubleAt(i)
+                    pressureHpa = pressures.doubleAt(i),
+                    apparentTemperatureC = apparents.doubleAt(i)
                 )
             )
         }

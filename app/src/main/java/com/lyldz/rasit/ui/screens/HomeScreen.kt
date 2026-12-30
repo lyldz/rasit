@@ -9,9 +9,14 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -50,8 +55,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -90,7 +105,11 @@ import com.lyldz.rasit.ui.components.UvScaleBar
 import com.lyldz.rasit.ui.components.WeatherGlyph
 import com.lyldz.rasit.ui.theme.LocalRasitPalette
 import com.lyldz.rasit.ui.theme.LocalReducedMotion
+import com.lyldz.rasit.ui.theme.rememberChartSelection
 import com.lyldz.rasit.ui.theme.tnum
+import com.lyldz.rasit.util.ChartMath
+import com.lyldz.rasit.util.DailyRangePosition
+import com.lyldz.rasit.util.DailyRangeScale
 import com.lyldz.rasit.util.ForecastTransparency
 import com.lyldz.rasit.util.TimeFormat
 import com.lyldz.rasit.util.Units
@@ -719,36 +738,165 @@ private fun HourlySection(forecast: Forecast, settings: Settings) {
                 }
             }
             Spacer(Modifier.height(16.dp))
-            PrecipChart(hours)
+            HourlyChart(hours, settings)
         }
     }
 }
 
-@Composable
-private fun PrecipChart(hours: List<HourlyPoint>) {
-    val palette = LocalRasitPalette.current
-    val values = hours.map { it.precipitationMm ?: 0.0 }
-    val maxMm = values.maxOrNull() ?: 0.0
-    val maxScale = maxMm.coerceAtLeast(0.5)
-    val total = values.sum()
-    val chartDescription = if (maxMm <= 0.0) {
-        "24 saatlik yağış grafiği: yağış beklenmiyor."
-    } else {
-        "24 saatlik yağış grafiği: toplam ${Units.formatPrecip(total)}, en yüksek ${Units.formatPrecip(maxMm)}."
+private data class HourlyPrecipSeries(
+    val values: List<Double?>,
+    val maxValue: Double,
+    val isProbability: Boolean,
+    val hasBars: Boolean,
+    val totalMm: Double,
+    val maxProbability: Int?
+)
+
+/**
+ * Yağış çubukları için kaynak seçer: anlamlı miktar (mm > 0) varsa miktarı,
+ * yoksa sıfırdan büyük olasılık (%) değerlerini kullanır. Değer yoksa çubuk çizilmez.
+ */
+private fun buildHourlyPrecipSeries(hours: List<HourlyPoint>): HourlyPrecipSeries {
+    val amounts = hours.map { hour ->
+        hour.precipitationMm?.takeIf { it.isFinite() && it >= 0.0 }
     }
+    val maxAmount = amounts.filterNotNull().maxOrNull() ?: 0.0
+    if (maxAmount > 0.0) {
+        return HourlyPrecipSeries(
+            values = amounts,
+            maxValue = maxAmount,
+            isProbability = false,
+            hasBars = true,
+            totalMm = amounts.filterNotNull().sum(),
+            maxProbability = null
+        )
+    }
+    val probabilities = hours.map { hour ->
+        hour.precipitationProbability?.takeIf { it in 0..100 }
+    }
+    val maxProbability = probabilities.filterNotNull().maxOrNull()
+    if (maxProbability != null && maxProbability > 0) {
+        return HourlyPrecipSeries(
+            values = probabilities.map { it?.toDouble() },
+            maxValue = maxProbability.toDouble(),
+            isProbability = true,
+            hasBars = true,
+            totalMm = 0.0,
+            maxProbability = maxProbability
+        )
+    }
+    return HourlyPrecipSeries(
+        values = List(hours.size) { null },
+        maxValue = 0.0,
+        isProbability = false,
+        hasBars = false,
+        totalMm = 0.0,
+        maxProbability = null
+    )
+}
+
+private fun formatPrecipReading(hour: HourlyPoint?): String {
+    if (hour == null) return "—"
+    val probability = hour.precipitationProbability?.takeIf { it in 0..100 }
+    val amount = hour.precipitationMm?.takeIf { it.isFinite() && it >= 0.0 }
+    return when {
+        probability == null && amount == null -> "—"
+        probability != null && amount != null ->
+            "${Units.formatPercentage(probability)} · ${Units.formatPrecip(amount)}"
+        probability != null -> Units.formatPercentage(probability)
+        else -> Units.formatPrecip(amount)
+    }
+}
+
+@Composable
+private fun HourlyChart(hours: List<HourlyPoint>, settings: Settings) {
+    if (hours.isEmpty()) return
+    val palette = LocalRasitPalette.current
+    val reducedMotion = LocalReducedMotion.current
+    val haptic = LocalHapticFeedback.current
+    var selectedIndex by remember(
+        hours.size,
+        hours.firstOrNull()?.time,
+        hours.lastOrNull()?.time
+    ) { mutableStateOf<Int?>(null) }
+    val safeIndex = (selectedIndex ?: 0).coerceIn(0, hours.lastIndex)
+    val selectedHour = hours.getOrNull(safeIndex)
+    val count = hours.size
+
+    val temps = hours.map { hour -> hour.temperatureC?.takeIf { it.isFinite() } }
+    val validTemps = temps.filterNotNull()
+    val minTemp = validTemps.minOrNull()
+    val maxTemp = validTemps.maxOrNull()
+    val tempRange: ClosedFloatingPointRange<Double>? = if (minTemp != null && maxTemp != null) {
+        val span = maxTemp - minTemp
+        when {
+            !span.isFinite() -> minTemp..maxTemp
+            span < 1.0 -> {
+                val center = (minTemp + maxTemp) / 2.0
+                (center - 0.5)..(center + 0.5)
+            }
+            else -> {
+                val pad = span * 0.08
+                val lower = minTemp - pad
+                val upper = maxTemp + pad
+                if (lower.isFinite() && upper.isFinite()) lower..upper else minTemp..maxTemp
+            }
+        }
+    } else {
+        null
+    }
+
+    val precipSeries = buildHourlyPrecipSeries(hours)
+    val precipReading = formatPrecipReading(selectedHour)
+    val clock = TimeFormat.formatClock(selectedHour?.time)
+    val timeLabel = if (safeIndex == 0) "Şimdi · $clock" else clock
+    val selectedTimeSpoken = if (safeIndex == 0) "Şimdi ($clock)" else clock
+    val precipLegend = when {
+        precipSeries.isProbability -> "Yağış olasılığı (%)"
+        precipSeries.hasBars -> "Yağış (mm)"
+        else -> null
+    }
+    val precipDetail = when {
+        precipSeries.isProbability -> "En yüksek %${precipSeries.maxProbability ?: 0}"
+        precipSeries.hasBars -> "Toplam ${Units.formatPrecip(precipSeries.totalMm)}"
+        else -> "Yağış beklenmiyor"
+    }
+    val chartSummary = buildString {
+        append("Saatlik sıcaklık ve yağış grafiği. ")
+        if (minTemp != null && maxTemp != null) {
+            append("Sıcaklık ${Units.formatTemp(minTemp, settings.tempUnit)} – ")
+            append("${Units.formatTemp(maxTemp, settings.tempUnit)}. ")
+        } else {
+            append("Sıcaklık verisi yok. ")
+        }
+        append("Seçili saat $selectedTimeSpoken: ")
+        append("sıcaklık ${Units.formatTemp(selectedHour?.temperatureC, settings.tempUnit)}, ")
+        append("hissedilen ${Units.formatTemp(selectedHour?.apparentTemperatureC, settings.tempUnit)}, ")
+        append("yağış $precipReading, ")
+        append("rüzgâr ${Units.formatWind(selectedHour?.windSpeedKmh, settings.windUnit)}. ")
+        append("$count saatlik tahmin. Önceki saat, sonraki saat veya şimdi eylemlerini kullanın.")
+    }
+    val targetTempFraction = if (tempRange != null) {
+        ChartMath.valueFraction(selectedHour?.temperatureC, tempRange.start, tempRange.endInclusive)
+    } else {
+        0.5f
+    }
+    val animatedSlot = rememberChartSelection(safeIndex.toFloat(), reducedMotion)
+    val animatedTempFraction = rememberChartSelection(targetTempFraction, reducedMotion)
+
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
-                text = "Yağış (mm)",
+                text = "Sıcaklık",
                 style = MaterialTheme.typography.labelMedium,
                 color = palette.muted
             )
             Text(
-                text = if (maxMm <= 0.0) "Yağış beklenmiyor" else "Toplam ${Units.formatPrecip(total)}",
+                text = if (precipLegend != null) "$precipLegend · $precipDetail" else precipDetail,
                 style = MaterialTheme.typography.labelSmall.tnum(),
                 color = palette.muted
             )
@@ -757,57 +905,221 @@ private fun PrecipChart(hours: List<HourlyPoint>) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(88.dp)
-                .semantics { contentDescription = chartDescription }
+                .height(144.dp)
+                .semantics {
+                    contentDescription = chartSummary
+                    customActions = listOf(
+                        CustomAccessibilityAction("Önceki saat") {
+                            val current = selectedIndex ?: 0
+                            val target = (current - 1).coerceAtLeast(0)
+                            selectedIndex = if (target <= 0) null else target
+                            true
+                        },
+                        CustomAccessibilityAction("Sonraki saat") {
+                            val current = selectedIndex ?: 0
+                            val target = (current + 1).coerceAtMost(hours.lastIndex)
+                            selectedIndex = if (target <= 0) null else target
+                            true
+                        },
+                        CustomAccessibilityAction("Şimdi") {
+                            selectedIndex = null
+                            true
+                        }
+                    )
+                }
+                .pointerInput(hours.size) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val widthPx = size.width.toFloat()
+                        val horizontal = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                            change.consume()
+                        } ?: return@awaitEachGesture
+                        fun selectAt(x: Float) {
+                            val newIndex = ChartMath.nearestHourIndex(x, count, widthPx)
+                            if (newIndex != (selectedIndex ?: 0)) {
+                                selectedIndex = newIndex
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                        selectAt(horizontal.position.x)
+                        try {
+                            drag(horizontal.id) { change ->
+                                change.consume()
+                                selectAt(change.position.x)
+                            }
+                        } finally {
+                            // Parmak kalkınca veya jest iptalinde net biçimde "Şimdi"ye dön.
+                            selectedIndex = null
+                        }
+                    }
+                }
         ) {
             val w = size.width
             val h = size.height
-            val baselineY = h - 1.dp.toPx()
+            val tempTop = 10.dp.toPx()
+            val tempBottom = h * 0.64f
+            val precipTop = h * 0.76f
+            val precipBaseline = h - 4.dp.toPx()
+
+            // İnce yatay kılavuzlar: sıcaklık alanının ortası (kesikli) ve yağış tabanı.
+            val tempMidY = (tempTop + tempBottom) / 2f
             drawLine(
-                color = palette.border,
-                start = Offset(0f, baselineY),
-                end = Offset(w, baselineY),
+                color = palette.border.copy(alpha = 0.45f),
+                start = Offset(0f, tempMidY),
+                end = Offset(w, tempMidY),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(
+                    floatArrayOf(4.dp.toPx(), 4.dp.toPx())
+                )
+            )
+            drawLine(
+                color = palette.border.copy(alpha = 0.7f),
+                start = Offset(0f, precipBaseline),
+                end = Offset(w, precipBaseline),
                 strokeWidth = 1.dp.toPx()
             )
-            drawLine(
-                color = palette.border.copy(alpha = 0.5f),
-                start = Offset(0f, h * 0.5f),
-                end = Offset(w, h * 0.5f),
-                strokeWidth = 1.dp.toPx(),
-                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+
+            // Tek renkli ince sıcaklık eğrisi; eksik değerde çizgi kesilir.
+            val curve = Path()
+            val isolatedPoints = ArrayList<Offset>()
+            var previous: Offset? = null
+            for (index in hours.indices) {
+                val temp = temps.getOrNull(index) ?: run {
+                    previous = null
+                    continue
+                }
+                val x = ChartMath.hourlySlotCenter(index.toFloat(), count, w)
+                val y = if (tempRange != null) {
+                    ChartMath.valueToY(temp, tempRange.start, tempRange.endInclusive, tempTop, tempBottom)
+                } else {
+                    tempMidY
+                }
+                val point = Offset(x, y)
+                if (previous == null) curve.moveTo(point.x, point.y) else curve.lineTo(point.x, point.y)
+                previous = point
+                val hasPreviousValue = index > 0 && temps.getOrNull(index - 1) != null
+                val hasNextValue = index < count - 1 && temps.getOrNull(index + 1) != null
+                if (!hasPreviousValue && !hasNextValue) isolatedPoints.add(point)
+            }
+            drawPath(
+                path = curve,
+                color = palette.accent,
+                style = Stroke(
+                    width = 2.dp.toPx(),
+                    cap = StrokeCap.Round,
+                    join = StrokeJoin.Round
+                )
             )
-            val slot = w / hours.size.coerceAtLeast(1)
-            val barWidth = (slot * 0.56f).coerceAtLeast(2.dp.toPx())
-            hours.forEachIndexed { index, hour ->
-                val mm = hour.precipitationMm ?: 0.0
-                if (mm > 0.0) {
-                    val fraction = (mm / maxScale).coerceIn(0.0, 1.0).toFloat()
-                    val barHeight = (baselineY * fraction).coerceAtLeast(3.dp.toPx())
-                    val left = index * slot + (slot - barWidth) / 2f
+            isolatedPoints.forEach { point ->
+                drawCircle(color = palette.accent, radius = 2.2.dp.toPx(), center = point)
+            }
+
+            // Yağış çubukları: eğriyle birebir aynı saat merkezlerini kullanır.
+            if (precipSeries.hasBars) {
+                val slot = w / count.toFloat()
+                val barWidth = (slot * 0.5f)
+                    .coerceAtLeast(2.dp.toPx())
+                    .coerceAtMost((slot * 0.8f).coerceAtLeast(1f))
+                val maxBarHeight = (precipBaseline - precipTop).coerceAtLeast(1f)
+                for (index in hours.indices) {
+                    val value = precipSeries.values.getOrNull(index) ?: continue
+                    if (!value.isFinite() || value <= 0.0) continue
+                    val fraction = (value / precipSeries.maxValue).coerceIn(0.0, 1.0).toFloat()
+                    val barHeight = (maxBarHeight * fraction)
+                        .coerceAtLeast(2.dp.toPx())
+                        .coerceAtMost(maxBarHeight)
+                    val centerX = ChartMath.hourlySlotCenter(index.toFloat(), count, w)
                     drawRoundRect(
                         color = palette.accent,
-                        topLeft = Offset(left, baselineY - barHeight),
+                        topLeft = Offset(centerX - barWidth / 2f, precipBaseline - barHeight),
                         size = Size(barWidth, barHeight),
                         cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
                     )
                 }
             }
-        }
-        Spacer(Modifier.height(4.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            val first = hours.firstOrNull()
-            val mid = hours.getOrNull(hours.size / 2)
-            val last = hours.lastOrNull()
-            listOf(first, mid, last).forEach { hour ->
-                Text(
-                    text = hour?.let { TimeFormat.formatClock(it.time) } ?: "—",
-                    style = MaterialTheme.typography.labelSmall.tnum(),
-                    color = palette.muted
+
+            // Seçim işaretçisi: yalnız renkle değil çizgi + halka + nokta ile gösterilir.
+            val markerX = ChartMath.hourlySlotCenter(animatedSlot, count, w)
+            drawLine(
+                color = palette.text,
+                start = Offset(markerX, tempTop),
+                end = Offset(markerX, precipBaseline),
+                strokeWidth = 1.2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            if (tempRange != null && temps.getOrNull(safeIndex) != null) {
+                val markerY = tempBottom - animatedTempFraction * (tempBottom - tempTop)
+                val center = Offset(markerX, markerY)
+                val ringRadius = 4.5.dp.toPx()
+                drawCircle(
+                    color = palette.background,
+                    radius = ringRadius + 1.5.dp.toPx(),
+                    center = center
+                )
+                drawCircle(
+                    color = palette.text,
+                    radius = ringRadius,
+                    center = center,
+                    style = Stroke(width = 1.5.dp.toPx())
+                )
+                drawCircle(
+                    color = palette.accent,
+                    radius = 2.dp.toPx(),
+                    center = center
                 )
             }
+        }
+        Spacer(Modifier.height(4.dp))
+        val axisIndices = listOf(0, count / 2, hours.lastIndex).distinct()
+        Row(modifier = Modifier.fillMaxWidth()) {
+            axisIndices.forEachIndexed { position, index ->
+                val alignment = when {
+                    position == 0 -> TextAlign.Start
+                    position == axisIndices.lastIndex -> TextAlign.End
+                    else -> TextAlign.Center
+                }
+                Text(
+                    text = TimeFormat.formatClock(hours.getOrNull(index)?.time),
+                    style = MaterialTheme.typography.labelSmall.tnum(),
+                    color = palette.muted,
+                    textAlign = alignment,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clearAndSetSemantics { },
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = timeLabel,
+                style = MaterialTheme.typography.titleMedium.tnum(),
+                color = palette.text
+            )
+            Text(
+                text = "Sıcaklık ${Units.formatTemp(selectedHour?.temperatureC, settings.tempUnit)}",
+                style = MaterialTheme.typography.bodyMedium.tnum(),
+                color = palette.text
+            )
+            Text(
+                text = "Hissedilen ${Units.formatTemp(selectedHour?.apparentTemperatureC, settings.tempUnit)}",
+                style = MaterialTheme.typography.bodyMedium.tnum(),
+                color = palette.text
+            )
+            Text(
+                text = "Yağış $precipReading",
+                style = MaterialTheme.typography.bodyMedium.tnum(),
+                color = palette.text
+            )
+            Text(
+                text = "Rüzgâr ${Units.formatWind(selectedHour?.windSpeedKmh, settings.windUnit)}",
+                style = MaterialTheme.typography.bodyMedium.tnum(),
+                color = palette.text
+            )
         }
     }
 }
@@ -821,6 +1133,9 @@ private fun DailySection(
     val palette = LocalRasitPalette.current
     val shape = RoundedCornerShape(12.dp)
     val days = forecast.daily.take(10)
+    // Referans ölçek: görünen tüm günlerin (en fazla 10) geçerli min/maks çiftleri.
+    // Böylece ilk 7 gün de dahil tüm çubuklar aynı ölçekte karşılaştırılabilir kalır.
+    val rangeScale: DailyRangeScale? = ChartMath.dailyRangeScale(days)
     val title = when {
         days.isEmpty() -> "Günlük tahmin"
         days.size >= 10 -> "10 günlük tahmin"
@@ -862,6 +1177,7 @@ private fun DailySection(
                         index = index,
                         day = day,
                         settings = settings,
+                        rangeScale = rangeScale,
                         onClick = { onDayClick(day.date) }
                     )
                 }
@@ -875,12 +1191,14 @@ private fun DailyRow(
     index: Int,
     day: DailyPoint,
     settings: Settings,
+    rangeScale: DailyRangeScale?,
     onClick: () -> Unit
 ) {
     val palette = LocalRasitPalette.current
     val label = TimeFormat.dayLabel(index, day.date)
     val shortDate = TimeFormat.formatShortDate(day.date)
     val prob = day.precipitationProbabilityMax ?: 0
+    val rangePosition = ChartMath.dailyRangePosition(day, rangeScale)
     val description = buildString {
         append("$label $shortDate")
         append(", en düşük ${Units.formatTemp(day.tempMinC, settings.tempUnit)}")
@@ -900,52 +1218,126 @@ private fun DailyRow(
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.width(96.dp)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                color = palette.text,
-                maxLines = 1
-            )
-            Text(
-                text = shortDate,
-                style = MaterialTheme.typography.labelSmall.tnum(),
-                color = palette.muted
-            )
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = palette.text
+                    )
+                    Text(
+                        text = shortDate,
+                        style = MaterialTheme.typography.labelSmall.tnum(),
+                        color = palette.muted
+                    )
+                }
+                WeatherGlyph(
+                    kind = WeatherCodes.glyph(day.weatherCode, isDay = true),
+                    modifier = Modifier.size(30.dp),
+                    tint = palette.text,
+                    accent = palette.accent,
+                    warn = palette.warn
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = if (prob >= 10) "%$prob" else "",
+                    style = MaterialTheme.typography.labelMedium.tnum(),
+                    color = palette.accent,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.widthIn(min = 34.dp)
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = Units.formatTemp(day.tempMinC, settings.tempUnit),
+                    style = MaterialTheme.typography.bodyMedium.tnum(),
+                    color = palette.muted,
+                    textAlign = TextAlign.Start,
+                    modifier = Modifier.widthIn(min = 36.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                DailyRangeBar(
+                    position = rangePosition,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = Units.formatTemp(day.tempMaxC, settings.tempUnit),
+                    style = MaterialTheme.typography.titleMedium.tnum(),
+                    color = palette.text,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.widthIn(min = 40.dp)
+                )
+            }
         }
-        WeatherGlyph(
-            kind = WeatherCodes.glyph(day.weatherCode, isDay = true),
-            modifier = Modifier.size(30.dp),
-            tint = palette.text,
-            accent = palette.accent,
-            warn = palette.warn
+    }
+}
+
+/**
+ * Günün en düşük–en yüksek sıcaklığını ortak referans ölçekte gösteren ince
+ * yatay aralık çubuğu. Eksik/geçersiz çiftte çubuk alanı boş bırakılır; sıfır aralıkta
+ * (min == max) ortada dikey çentik + nokta işareti çizilir.
+ */
+@Composable
+private fun DailyRangeBar(
+    position: DailyRangePosition?,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalRasitPalette.current
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+        if (position == null) return@Canvas
+        val cy = h / 2f
+        val trackHeight = 3.dp.toPx().coerceAtMost(h)
+        drawRoundRect(
+            color = palette.border,
+            topLeft = Offset(0f, cy - trackHeight / 2f),
+            size = Size(w, trackHeight),
+            cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
         )
-        Spacer(Modifier.width(10.dp))
-        Text(
-            text = if (prob >= 10) "%$prob" else "",
-            style = MaterialTheme.typography.labelMedium.tnum(),
-            color = palette.accent,
-            modifier = Modifier.weight(1f)
-        )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = Units.formatTemp(day.tempMinC, settings.tempUnit),
-                style = MaterialTheme.typography.bodyMedium.tnum(),
-                color = palette.muted,
-                textAlign = TextAlign.End,
-                modifier = Modifier.widthIn(min = 36.dp)
-            )
-            Text(
-                text = " / ",
-                style = MaterialTheme.typography.bodyMedium,
-                color = palette.muted
-            )
-            Text(
-                text = Units.formatTemp(day.tempMaxC, settings.tempUnit),
-                style = MaterialTheme.typography.titleMedium.tnum(),
+        val startFraction = position.startFraction.coerceIn(0f, 1f)
+        val endFraction = position.endFraction.coerceIn(0f, 1f)
+        if (position.isZeroRange) {
+            val markerRadius = 4.dp.toPx().coerceAtMost(w / 2f)
+            val markerX = (((startFraction + endFraction) / 2f) * w)
+                .coerceIn(markerRadius, (w - markerRadius).coerceAtLeast(markerRadius))
+            val halfTick = (h * 0.32f).coerceAtLeast(2.dp.toPx())
+            drawLine(
                 color = palette.text,
-                textAlign = TextAlign.End,
-                modifier = Modifier.widthIn(min = 40.dp)
+                start = Offset(markerX, cy - halfTick),
+                end = Offset(markerX, cy + halfTick),
+                strokeWidth = 1.6.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            drawCircle(
+                color = palette.accent,
+                radius = markerRadius - 1.5.dp.toPx().coerceAtLeast(0.5f),
+                center = Offset(markerX, cy)
+            )
+        } else {
+            val startX = (startFraction * w).coerceIn(0f, w)
+            val endX = (endFraction * w).coerceIn(startX, w)
+            val segmentHeight = 5.dp.toPx().coerceAtMost(h)
+            val minWidth = 2.dp.toPx().coerceAtMost(w)
+            val segmentWidth = (endX - startX).coerceAtLeast(minWidth).coerceAtMost(w)
+            val segmentLeft = startX.coerceIn(0f, (w - segmentWidth).coerceAtLeast(0f))
+            drawRoundRect(
+                color = palette.accent,
+                topLeft = Offset(segmentLeft, cy - segmentHeight / 2f),
+                size = Size(segmentWidth, segmentHeight),
+                cornerRadius = CornerRadius(segmentHeight / 2f, segmentHeight / 2f)
             )
         }
     }
