@@ -3,6 +3,7 @@ package com.lyldz.rasit.data.weather
 import com.lyldz.rasit.BuildConfig
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
+import com.lyldz.rasit.util.HttpCancellation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,7 +24,9 @@ import java.net.UnknownHostException
  * - Yönlendirmeler elle izlenir (en fazla 4 adım); hedef host ilk host veya bilinen
  *   Open-Meteo / RainViewer hostlarından biri olmalıdır.
  * - Okunan yanıt gövdesi 5 MB ile sınırlıdır; aşılırsa `WeatherError.Parse` döner.
- * - İptalde bloklayan okuma bağlantıyı kapatarak kesilir; `CancellationException` yutulmaz.
+ * - İptalde bağlantı çağıran thread'i bloklamadan daemon iş parçacığında kapatılır;
+ *   gövde okuması ayrı okuyucu thread'den kanal ile beslendiği için iptal anında
+ *   çağıran coroutine beklemeden sonlanır; `CancellationException` yutulmaz.
  */
 class HttpJsonClient(
     private val connectTimeoutMs: Int = 20_000,
@@ -35,10 +38,7 @@ class HttpJsonClient(
 ) {
 
     suspend fun get(url: String): String = withContext(Dispatchers.IO) {
-        var connection: HttpURLConnection? = null
-        val disconnectOnCancel = currentCoroutineContext()[Job]?.invokeOnCompletion {
-            runCatching { connection?.disconnect() }
-        }
+        val cancelScope = HttpCancellation.CancelScope(currentCoroutineContext()[Job])
         try {
             val initial = URL(url)
             if (!initialUrlValidator(initial)) {
@@ -56,12 +56,13 @@ class HttpJsonClient(
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("User-Agent", "Rasit/${BuildConfig.VERSION_NAME} (Android)")
                 }
-                connection = conn
+                cancelScope.attach(conn)
+                currentCoroutineContext().ensureActive()
                 val code = conn.responseCode
                 if (code in 300..399 && code != 304) {
                     val location = conn.getHeaderField("Location")
+                    cancelScope.detachCurrent()
                     conn.disconnect()
-                    connection = null
                     if (redirects >= maxRedirects || location.isNullOrBlank()) {
                         throw WeatherException(WeatherError.Network)
                     }
@@ -90,8 +91,7 @@ class HttpJsonClient(
             currentCoroutineContext().ensureActive()
             throw WeatherException(WeatherError.Network)
         } finally {
-            disconnectOnCancel?.dispose()
-            connection?.disconnect()
+            cancelScope.disposeAndDisconnect()
         }
     }
 
@@ -101,17 +101,12 @@ class HttpJsonClient(
             throw WeatherException(WeatherError.Parse)
         }
         val output = ByteArrayOutputStream()
-        val buffer = ByteArray(8 * 1024)
-        connection.inputStream.use { input ->
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val read = input.read(buffer)
-                if (read < 0) break
-                if (output.size().toLong() + read > limit) {
-                    throw WeatherException(WeatherError.Parse)
-                }
-                output.write(buffer, 0, read)
+        try {
+            HttpCancellation.readBody(connection, maxBytes = limit) { buffer, length ->
+                output.write(buffer, 0, length)
             }
+        } catch (_: HttpCancellation.HttpBodyTooLargeException) {
+            throw WeatherException(WeatherError.Parse)
         }
         return output.toString(Charsets.UTF_8.name())
     }

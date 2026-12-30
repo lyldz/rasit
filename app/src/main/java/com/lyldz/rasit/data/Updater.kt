@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
+import com.lyldz.rasit.util.HttpCancellation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,6 +16,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.math.BigInteger
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -60,7 +62,7 @@ object Updater {
     private const val RELEASES_URL = "https://api.github.com/repos/$REPO/releases?per_page=10"
     private val API_HEADERS = mapOf("Accept" to "application/vnd.github+json")
     private const val TRUSTED_HOST = "github.com"
-    private val TRUSTED_PATH = Regex("^/$REPO/releases/download/[^/]+/[^/]+$")
+    private val ENCODED_PATH_ESCAPE = Regex("%(?:2e|2f|5c)", RegexOption.IGNORE_CASE)
     private val TRUSTED_DOWNLOAD_HOSTS = setOf(
         TRUSTED_HOST,
         "objects.githubusercontent.com",
@@ -78,15 +80,21 @@ object Updater {
     fun isNewer(remote: String, current: String): Boolean = compareVersions(remote, current) > 0
 
     private fun compareVersions(a: String, b: String): Int {
-        fun parts(v: String): List<Int> = v.removePrefix("v").trim()
+        fun part(value: String): BigInteger =
+            value.takeWhile(Char::isDigit).takeIf { it.isNotEmpty() }
+                ?.let { runCatching { BigInteger(it) }.getOrNull() }
+                ?: BigInteger.ZERO
+
+        fun parts(v: String): List<BigInteger> = v.removePrefix("v").trim()
             .split('.')
-            .map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+            .map(::part)
         val pa = parts(a)
         val pb = parts(b)
         for (i in 0 until maxOf(pa.size, pb.size)) {
-            val x = pa.getOrElse(i) { 0 }
-            val y = pb.getOrElse(i) { 0 }
-            if (x != y) return x.compareTo(y)
+            val x = pa.getOrElse(i) { BigInteger.ZERO }
+            val y = pb.getOrElse(i) { BigInteger.ZERO }
+            val cmp = x.compareTo(y)
+            if (cmp != 0) return cmp
         }
         return 0
     }
@@ -94,13 +102,24 @@ object Updater {
     /** İndirme adresi yalnızca bu deponun GitHub sürüm adresi olabilir (https, port 443, sorgu/parça/userinfo yok). */
     fun isTrustedUrl(url: String): Boolean = runCatching {
         val uri = URI(url)
-        uri.scheme?.equals("https", ignoreCase = true) == true &&
-            uri.host?.equals(TRUSTED_HOST, ignoreCase = true) == true &&
-            (uri.port == -1 || uri.port == 443) &&
-            uri.rawUserInfo == null &&
-            uri.rawQuery == null &&
-            uri.rawFragment == null &&
-            uri.rawPath?.let(TRUSTED_PATH::matches) == true
+        if (uri.scheme?.equals("https", ignoreCase = true) != true) return@runCatching false
+        if (!uri.host.equals(TRUSTED_HOST, ignoreCase = true)) return@runCatching false
+        if (uri.port != -1 && uri.port != 443) return@runCatching false
+        if (uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null) return@runCatching false
+        val rawPath = uri.rawPath ?: return@runCatching false
+        if (ENCODED_PATH_ESCAPE.containsMatchIn(rawPath)) return@runCatching false
+        if (uri.normalize().rawPath != rawPath) return@runCatching false
+        val segments = (uri.path ?: return@runCatching false).split('/')
+        if (segments.size != 7 || segments[0].isNotEmpty()) return@runCatching false
+        if (segments[1] != "lyldz" || segments[2] != "rasit" ||
+            segments[3] != "releases" || segments[4] != "download"
+        ) return@runCatching false
+        val tag = segments[5]
+        val file = segments[6]
+        fun unsafe(segment: String): Boolean =
+            segment.isEmpty() || segment == "." || segment == ".." ||
+                segment.contains('/') || segment.contains('\\')
+        !unsafe(tag) && !unsafe(file)
     }.getOrDefault(false)
 
     internal fun isAllowedRedirectHost(host: String?): Boolean =
@@ -153,28 +172,30 @@ object Updater {
     }
 
     private fun parseReleaseObject(o: JSONObject): UpdateInfo? {
-        if (o.optBoolean("draft", false)) return null
-        val tag = o.optString("tag_name", "").takeIf { it.isNotEmpty() } ?: return null
+        if ((o.opt("draft") as? Boolean) == true) return null
+        val tag = (o.opt("tag_name") as? String)?.takeIf { it.isNotBlank() } ?: return null
         val assets = o.optJSONArray("assets") ?: return null
         val trusted = ArrayList<Pair<String, JSONObject>>()
         val urls = mutableMapOf<String, String>()
         for (i in 0 until assets.length()) {
             val asset = assets.optJSONObject(i) ?: continue
-            val name = asset.optString("name", "")
-            val url = asset.optString("browser_download_url", "")
+            val name = asset.opt("name") as? String ?: continue
+            val url = asset.opt("browser_download_url") as? String ?: continue
             if (name.isEmpty() || url.isEmpty() || !isTrustedUrl(url)) continue
             trusted.add(name to asset)
             urls[name] = url
         }
         val (apkName, apkObject) = selectApkAsset(trusted) ?: return null
         val shaName = "$apkName.sha256"
+        val body = o.opt("body") as? String ?: ""
+        val size = (apkObject.opt("size") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
         return UpdateInfo(
             version = tag,
             downloadUrl = urls.getValue(apkName),
-            notes = cleanNotes(o.optString("body", "")),
-            sizeBytes = apkObject.optLong("size", 0L),
+            notes = cleanNotes(body),
+            sizeBytes = size,
             sha256Url = urls[shaName],
-            isPrerelease = o.optBoolean("prerelease", false)
+            isPrerelease = (o.opt("prerelease") as? Boolean) ?: false
         )
     }
 
@@ -213,6 +234,7 @@ object Updater {
         timeout: Int,
         headers: Map<String, String> = emptyMap(),
         isAllowedUrl: (URL) -> Boolean = ::isAllowedRedirectUrl,
+        onConnectionCreated: (HttpURLConnection) -> Unit = {},
     ): HttpURLConnection {
         var current = URL(url)
         if (!isAllowedUrl(current)) throw IOException("Untrusted URL host")
@@ -225,6 +247,7 @@ object Updater {
                 // Tüm başlıklar bağlantı açılmadan (responseCode okunmadan) önce uygulanır.
                 headers.forEach { (name, value) -> setRequestProperty(name, value) }
             }
+            onConnectionCreated(conn)
             val code = try {
                 conn.responseCode
             } catch (e: Throwable) {
@@ -252,34 +275,42 @@ object Updater {
         url: String,
         isAllowedUrl: (URL) -> Boolean = ::isAllowedRedirectUrl,
     ): UpdateInfo? = withContext(Dispatchers.IO) {
+        val cancelScope = HttpCancellation.CancelScope(currentCoroutineContext()[Job])
         runCatching {
-            val conn = open(url, 8000, API_HEADERS, isAllowedUrl)
             try {
+                val conn = open(url, 8000, API_HEADERS, isAllowedUrl) { created ->
+                    cancelScope.attach(created)
+                }
+                currentCoroutineContext().ensureActive()
                 if (conn.responseCode != 200) {
                     null
                 } else {
-                    parseReleases(conn.inputStream.bufferedReader().use { it.readText() })
+                    parseReleases(HttpCancellation.readBodyText(conn))
                 }
             } finally {
-                conn.disconnect()
+                cancelScope.disposeAndDisconnect()
             }
         }.onFailure { if (it is CancellationException) throw it }
             .getOrNull()
             ?.let(::selectUpdate)
     }
 
-    private fun fetchTextBlocking(
+    private suspend fun fetchTextBlocking(
         url: String,
         timeoutMs: Int = 8000,
         isAllowedUrl: (URL) -> Boolean = ::isAllowedRedirectUrl,
     ): String {
-        val conn = open(url, timeoutMs, emptyMap(), isAllowedUrl)
+        val cancelScope = HttpCancellation.CancelScope(currentCoroutineContext()[Job])
         try {
+            val conn = open(url, timeoutMs, emptyMap(), isAllowedUrl) { created ->
+                cancelScope.attach(created)
+            }
+            currentCoroutineContext().ensureActive()
             val code = conn.responseCode
             if (code != 200) throw HttpStatusException(code)
-            return conn.inputStream.bufferedReader().use { it.readText() }
+            return HttpCancellation.readBodyText(conn)
         } finally {
-            conn.disconnect()
+            cancelScope.disposeAndDisconnect()
         }
     }
 
@@ -375,38 +406,33 @@ object Updater {
         }
         var destination: File? = null
         var keepFile = false
-        var connection: HttpURLConnection? = null
-        var disconnectOnCancel: kotlinx.coroutines.DisposableHandle? = null
+        val cancelScope = HttpCancellation.CancelScope(currentCoroutineContext()[Job])
         try {
             if (!dir.exists() && !dir.mkdirs()) return@withContext DownloadResult.Failed
             cleanupStaleUpdates(dir, System.currentTimeMillis())
-            connection = open(info.downloadUrl, 30_000, emptyMap(), redirectValidator)
-            val conn = connection
-            disconnectOnCancel = currentCoroutineContext()[Job]?.invokeOnCompletion {
-                runCatching { conn.disconnect() }
+            val conn = open(info.downloadUrl, 30_000, emptyMap(), redirectValidator) { created ->
+                cancelScope.attach(created)
             }
-            if (connection.responseCode != 200) return@withContext DownloadResult.NetworkError
-            val total = connection.contentLengthLong
+            currentCoroutineContext().ensureActive()
+            if (conn.responseCode != 200) return@withContext DownloadResult.NetworkError
+            val total = conn.contentLengthLong
             if (total > maxApkBytes) return@withContext DownloadResult.Failed
             val temp = File.createTempFile("rasit-", ".apk", dir)
             destination = temp
             var done = 0L
             var lastReport = 0L
-            connection.inputStream.use { input ->
-                temp.outputStream().use { output ->
-                    val buf = ByteArray(32 * 1024)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        done += n
-                        if (done > maxApkBytes) return@withContext DownloadResult.Failed
-                        output.write(buf, 0, n)
-                        val now = System.currentTimeMillis()
-                        if (now - lastReport >= 150) {
-                            lastReport = now
-                            onProgress(done, total)
-                        }
+            temp.outputStream().use { output ->
+                HttpCancellation.readBody(
+                    connection = conn,
+                    bufferSize = 32 * 1024,
+                    maxBytes = maxApkBytes
+                ) { buf, n ->
+                    done += n
+                    output.write(buf, 0, n)
+                    val now = System.currentTimeMillis()
+                    if (now - lastReport >= 150) {
+                        lastReport = now
+                        onProgress(done, total)
                     }
                 }
             }
@@ -422,14 +448,15 @@ object Updater {
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (_: HttpCancellation.HttpBodyTooLargeException) {
+            DownloadResult.Failed
         } catch (_: IOException) {
             currentCoroutineContext().ensureActive()
             DownloadResult.NetworkError
         } catch (_: Exception) {
             DownloadResult.Failed
         } finally {
-            disconnectOnCancel?.dispose()
-            connection?.disconnect()
+            cancelScope.disposeAndDisconnect()
             if (!keepFile) runCatching { destination?.delete() }
         }
     }

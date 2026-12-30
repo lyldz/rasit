@@ -2,6 +2,9 @@ package com.lyldz.rasit.data.cities
 
 import android.content.Context
 import com.lyldz.rasit.data.model.SavedCity
+import com.lyldz.rasit.util.Coordinates
+import com.lyldz.rasit.util.optStrictDoubleOrNull
+import com.lyldz.rasit.util.optStrictStringOrNull
 import org.json.JSONArray
 import java.text.Normalizer
 import java.util.Locale
@@ -103,17 +106,17 @@ object TurkeyCityCodec {
             val result = ArrayList<TurkeyCity>(array.length())
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
-                val id = item.optString("id", "")
-                val name = item.optString("name", "")
-                if (id.isBlank() || name.isBlank()) continue
+                val id = item.optStrictStringOrNull("id")
+                val name = item.optStrictStringOrNull("name")
+                if (id.isNullOrBlank() || name.isNullOrBlank()) continue
                 result.add(
                     TurkeyCity(
                         id = id,
                         name = name,
-                        province = item.optString("province", name),
-                        type = item.optString("type", "il"),
-                        latitude = item.optDouble("lat", 0.0),
-                        longitude = item.optDouble("lon", 0.0)
+                        province = item.optStrictStringOrNull("province") ?: name,
+                        type = item.optStrictStringOrNull("type") ?: "il",
+                        latitude = item.optStrictDoubleOrNull("lat") ?: 0.0,
+                        longitude = item.optStrictDoubleOrNull("lon") ?: 0.0
                     )
                 )
             }
@@ -141,8 +144,14 @@ class TurkeyCities(context: Context) {
     fun search(query: String, limit: Int = 12): List<TurkeyCity> = CitySearch.search(cities, query, limit)
 
     fun nearest(latitude: Double, longitude: Double): TurkeyCity? {
-        if (cities.isEmpty()) return null
-        return cities.minByOrNull { haversineKm(latitude, longitude, it.latitude, it.longitude) }
+        if (cities.isEmpty() || !Coordinates.isValid(latitude, longitude)) return null
+        return cities
+            .mapNotNull { city ->
+                val distance = haversineKm(latitude, longitude, city.latitude, city.longitude)
+                if (distance.isFinite()) city to distance else null
+            }
+            .minByOrNull { it.second }
+            ?.first
     }
 
     private fun haversineKm(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {

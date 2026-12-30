@@ -12,16 +12,24 @@ object Units {
     }
 
     fun formatNumber(value: Double, decimals: Int = 0): String {
-        if (value.isNaN() || value.isInfinite()) return "—"
-        return String.format(Locale.ROOT, "%.${decimals}f", value).replace('.', ',')
+        if (!value.isFinite()) return "—"
+        val formatted = String.format(Locale.ROOT, "%.${decimals}f", value)
+        val normalized = if (formatted.startsWith("-") &&
+            formatted.drop(1).all { it == '0' || it == '.' || it == ',' }
+        ) {
+            formatted.drop(1)
+        } else {
+            formatted
+        }
+        return normalized.replace('.', ',')
     }
 
     /** "7°" biçiminde sıcaklık. */
     fun formatTemp(celsius: Double?, unit: TempUnit, decimals: Int = 0): String {
-        if (celsius == null || celsius.isNaN()) return "—"
+        if (celsius == null || !celsius.isFinite()) return "—"
         val converted = convertTemp(celsius, unit)
-        val rounded = forDisplay(converted, decimals)
-        return "${formatNumber(rounded, decimals)}°"
+        if (!converted.isFinite()) return "—"
+        return "${formatNumber(converted, decimals)}°"
     }
 
     fun formatTempRange(minC: Double?, maxC: Double?, unit: TempUnit): String {
@@ -32,7 +40,7 @@ object Units {
     }
 
     fun formatWind(kmh: Double?, unit: WindUnit): String {
-        if (kmh == null || kmh.isNaN()) return "—"
+        if (kmh == null || !kmh.isFinite()) return "—"
         return when (unit) {
             WindUnit.KMH -> "${formatNumber(kmh, 0)} km/sa"
             WindUnit.MS -> "${formatNumber(kmh / 3.6, 1)} m/s"
@@ -40,7 +48,7 @@ object Units {
     }
 
     fun formatWindNumber(kmh: Double?, unit: WindUnit): String {
-        if (kmh == null || kmh.isNaN()) return "—"
+        if (kmh == null || !kmh.isFinite()) return "—"
         return when (unit) {
             WindUnit.KMH -> formatNumber(kmh, 0)
             WindUnit.MS -> formatNumber(kmh / 3.6, 1)
@@ -50,18 +58,18 @@ object Units {
     fun windUnitLabel(unit: WindUnit): String = unit.label
 
     fun formatPrecip(mm: Double?): String =
-        if (mm == null || mm.isNaN()) "—" else "${formatNumber(mm, 1)} mm"
+        if (mm == null || !mm.isFinite()) "—" else "${formatNumber(mm, 1)} mm"
 
     fun formatHumidity(percent: Int?): String = if (percent == null) "—" else "%$percent"
 
     fun formatPressure(hpa: Double?): String =
-        if (hpa == null || hpa.isNaN()) "—" else "${formatNumber(hpa, 0)} hPa"
+        if (hpa == null || !hpa.isFinite()) "—" else "${formatNumber(hpa, 0)} hPa"
 
     fun formatUv(uv: Double?): String =
-        if (uv == null || uv.isNaN()) "—" else formatNumber(uv, 1)
+        if (uv == null || !uv.isFinite()) "—" else formatNumber(uv, 1)
 
     fun uvCategory(uv: Double?): String = when {
-        uv == null -> "Veri yok"
+        uv == null || !uv.isFinite() -> "Veri yok"
         uv < 3 -> "Düşük"
         uv < 6 -> "Orta"
         uv < 8 -> "Yüksek"
@@ -82,20 +90,8 @@ object Units {
     }
 
     fun formatConcentration(value: Double?): String =
-        if (value == null || value.isNaN()) "—" else "${formatNumber(value, 1)} µg/m³"
+        if (value == null || !value.isFinite()) "—" else "${formatNumber(value, 1)} µg/m³"
 
     fun formatPollen(value: Double?): String =
-        if (value == null || value.isNaN()) "—" else "${formatNumber(value, 0)} tane/m³"
-
-    private fun forDisplay(value: Double, decimals: Int): Double {
-        // -0,0 görünümünü engelle.
-        val rounded = Math.round(value * pow10(decimals)) / pow10(decimals)
-        return if (rounded == 0.0) 0.0 else rounded
-    }
-
-    private fun pow10(exp: Int): Double {
-        var result = 1.0
-        repeat(exp) { result *= 10.0 }
-        return result
-    }
+        if (value == null || !value.isFinite()) "—" else "${formatNumber(value, 0)} tane/m³"
 }

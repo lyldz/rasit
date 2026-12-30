@@ -277,7 +277,9 @@ fun UpdateSection(
             text = "Güncellemeleri denetle",
             onClick = onCheck,
             enabled = state !is UpdateUiState.Checking &&
-                state !is UpdateUiState.Downloading,
+                state !is UpdateUiState.Downloading &&
+                state !is UpdateUiState.ReadyToInstall &&
+                state !is UpdateUiState.Installing,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(6.dp))

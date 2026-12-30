@@ -21,6 +21,7 @@ import com.lyldz.rasit.data.model.SavedCity
 import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
+import com.lyldz.rasit.util.Coordinates
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -109,6 +110,8 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
     private var radarJob: Job? = null
     private var updateJob: Job? = null
     private val updateAttempt = AtomicInteger(0)
+    private val selectionRevision = AtomicInteger(0)
+    private val searchRevision = AtomicInteger(0)
     private val foregroundActivities = AtomicInteger(0)
     private var settingsInitialized = false
     private var lastSettings = Settings()
@@ -279,14 +282,17 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addCity(city: SavedCity) {
+        selectionRevision.incrementAndGet()
+        val searchRevisionAtStart = searchRevision.get()
         viewModelScope.launch {
             val added = cityRepository.addCity(city, select = true)
             _message.value = if (added) "${city.name} eklendi." else "${city.name} zaten kayıtlı."
-            clearSearch()
+            if (searchRevision.get() == searchRevisionAtStart) clearSearch()
         }
     }
 
     fun removeCity(city: SavedCity) {
+        selectionRevision.incrementAndGet()
         viewModelScope.launch {
             cityRepository.removeCity(city.id)
             container.weatherCacheStore.remove(city.id)
@@ -299,10 +305,12 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectCity(id: String) {
+        selectionRevision.incrementAndGet()
         viewModelScope.launch { cityRepository.selectCity(id) }
     }
 
     fun onSearchQueryChange(query: String) {
+        searchRevision.incrementAndGet()
         searchJob?.cancel()
         val local = container.turkeyCities.search(query)
         _search.value = SearchState(
@@ -368,6 +376,7 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearSearch() {
+        searchRevision.incrementAndGet()
         searchJob?.cancel()
         _search.value = SearchState()
     }
@@ -378,11 +387,12 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
 
     fun useCurrentLocation() {
         if (_locationBusy.value) return
+        val revisionAtStart = selectionRevision.get()
         viewModelScope.launch {
             _locationBusy.value = true
             try {
                 val point = container.locationProvider.currentLocation()
-                if (point == null) {
+                if (point == null || !Coordinates.isValid(point.latitude, point.longitude)) {
                     _message.value = "Konum alınamadı. Şehri listeden seçebilirsiniz."
                 } else {
                     val nearest = container.turkeyCities.nearest(point.latitude, point.longitude)
@@ -399,8 +409,15 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
                         longitude = point.longitude,
                         isGps = true
                     )
-                    cityRepository.updateGpsCity(gpsCity)
-                    _message.value = "Konum güncellendi."
+                    val selectGps = selectionRevision.get() == revisionAtStart
+                    try {
+                        cityRepository.updateGpsCity(gpsCity, select = selectGps)
+                        _message.value = "Konum güncellendi."
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        _message.value = "Konum güncellenemedi."
+                    }
                 }
             } finally {
                 _locationBusy.value = false
@@ -475,7 +492,13 @@ class RasitViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Güncellemeleri GitHub Releases üzerinden denetler; indirme durumundan bağımsız yaşam döngüsü ViewModel'dedir. */
     fun checkForUpdates() {
-        if (_updateState.value is UpdateUiState.Checking || _updateState.value is UpdateUiState.Downloading) return
+        when (_updateState.value) {
+            is UpdateUiState.Checking,
+            is UpdateUiState.Downloading,
+            is UpdateUiState.ReadyToInstall,
+            is UpdateUiState.Installing -> return
+            else -> Unit
+        }
         updateJob?.cancel()
         val attempt = updateAttempt.incrementAndGet()
         _updateState.value = UpdateUiState.Checking

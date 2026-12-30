@@ -6,6 +6,11 @@ import com.lyldz.rasit.data.model.CurrentWeather
 import com.lyldz.rasit.data.model.DailyPoint
 import com.lyldz.rasit.data.model.Forecast
 import com.lyldz.rasit.data.model.HourlyPoint
+import com.lyldz.rasit.util.optStrictBooleanOrNull
+import com.lyldz.rasit.util.optStrictDoubleOrNull
+import com.lyldz.rasit.util.optStrictIntOrNull
+import com.lyldz.rasit.util.optStrictLongOrNull
+import com.lyldz.rasit.util.optStringOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -33,8 +38,8 @@ object WeatherCacheCodec {
             CachedWeather(
                 forecast = forecast,
                 airQuality = air,
-                fetchedAt = root.optLong("fetchedAt", forecast.fetchedAt),
-                airQualityFailed = root.optBoolean("airQualityFailed", false)
+                fetchedAt = root.optStrictLongOrNull("fetchedAt") ?: forecast.fetchedAt,
+                airQualityFailed = root.optStrictBooleanOrNull("airQualityFailed") ?: false
             )
         } catch (_: Exception) {
             null
@@ -45,35 +50,35 @@ object WeatherCacheCodec {
         put("timezone", f.timezone)
         put("utcOffsetSeconds", f.utcOffsetSeconds)
         put("fetchedAt", f.fetchedAt)
-        put("latitude", f.latitude)
-        put("longitude", f.longitude)
+        putFinite("latitude", f.latitude)
+        putFinite("longitude", f.longitude)
         put("current", JSONObject().apply {
             put("time", f.current.time)
-            put("temperatureC", f.current.temperatureC)
-            put("apparentTemperatureC", f.current.apparentTemperatureC)
+            putFinite("temperatureC", f.current.temperatureC)
+            putFinite("apparentTemperatureC", f.current.apparentTemperatureC)
             putN("humidityPercent", f.current.humidityPercent)
-            put("precipitationMm", f.current.precipitationMm)
+            putFinite("precipitationMm", f.current.precipitationMm)
             put("weatherCode", f.current.weatherCode)
             putN("cloudCoverPercent", f.current.cloudCoverPercent)
-            putN("pressureHpa", f.current.pressureHpa)
-            put("windSpeedKmh", f.current.windSpeedKmh)
-            putN("windGustsKmh", f.current.windGustsKmh)
+            putFinite("pressureHpa", f.current.pressureHpa)
+            putFinite("windSpeedKmh", f.current.windSpeedKmh)
+            putFinite("windGustsKmh", f.current.windGustsKmh)
             putN("windDirectionDeg", f.current.windDirectionDeg)
             put("isDay", f.current.isDay)
-            putN("dewPointC", f.current.dewPointC)
+            putFinite("dewPointC", f.current.dewPointC)
         })
         put("hourly", JSONArray().apply {
             f.hourly.forEach { h ->
                 put(JSONObject().apply {
                     put("time", h.time)
-                    putN("temperatureC", h.temperatureC)
+                    putFinite("temperatureC", h.temperatureC)
                     putN("precipitationProbability", h.precipitationProbability)
-                    putN("precipitationMm", h.precipitationMm)
+                    putFinite("precipitationMm", h.precipitationMm)
                     putN("weatherCode", h.weatherCode)
-                    putN("uvIndex", h.uvIndex)
+                    putFinite("uvIndex", h.uvIndex)
                     putN("humidityPercent", h.humidityPercent)
-                    putN("windSpeedKmh", h.windSpeedKmh)
-                    putN("windGustsKmh", h.windGustsKmh)
+                    putFinite("windSpeedKmh", h.windSpeedKmh)
+                    putFinite("windGustsKmh", h.windGustsKmh)
                     put("isDay", h.isDay)
                 })
             }
@@ -83,15 +88,15 @@ object WeatherCacheCodec {
                 put(JSONObject().apply {
                     put("date", d.date)
                     putN("weatherCode", d.weatherCode)
-                    putN("tempMaxC", d.tempMaxC)
-                    putN("tempMinC", d.tempMinC)
-                    putN("precipitationSumMm", d.precipitationSumMm)
+                    putFinite("tempMaxC", d.tempMaxC)
+                    putFinite("tempMinC", d.tempMinC)
+                    putFinite("precipitationSumMm", d.precipitationSumMm)
                     putN("precipitationProbabilityMax", d.precipitationProbabilityMax)
                     putN("sunrise", d.sunrise)
                     putN("sunset", d.sunset)
-                    putN("uvIndexMax", d.uvIndexMax)
-                    putN("windMaxKmh", d.windMaxKmh)
-                    putN("windGustsMaxKmh", d.windGustsMaxKmh)
+                    putFinite("uvIndexMax", d.uvIndexMax)
+                    putFinite("windMaxKmh", d.windMaxKmh)
+                    putFinite("windGustsMaxKmh", d.windGustsMaxKmh)
                 })
             }
         })
@@ -100,7 +105,7 @@ object WeatherCacheCodec {
     private fun decodeForecast(o: JSONObject): Forecast? {
         val c = o.optJSONObject("current") ?: return null
         val current = CurrentWeather(
-            time = c.optString("time", ""),
+            time = c.optStringOrNull("time") ?: "",
             temperatureC = c.dbl("temperatureC") ?: return null,
             apparentTemperatureC = c.dbl("apparentTemperatureC") ?: c.dbl("temperatureC") ?: return null,
             humidityPercent = c.intv("humidityPercent"),
@@ -111,14 +116,14 @@ object WeatherCacheCodec {
             windSpeedKmh = c.dbl("windSpeedKmh") ?: 0.0,
             windGustsKmh = c.dbl("windGustsKmh"),
             windDirectionDeg = c.intv("windDirectionDeg"),
-            isDay = c.optBoolean("isDay", true),
+            isDay = c.optStrictBooleanOrNull("isDay") ?: true,
             dewPointC = c.dbl("dewPointC")
         )
         val hourly = ArrayList<HourlyPoint>()
         o.optJSONArray("hourly")?.let { array ->
             for (i in 0 until array.length()) {
                 val h = array.optJSONObject(i) ?: continue
-                val time = h.optString("time", "")
+                val time = h.optStringOrNull("time").orEmpty()
                 if (time.isBlank()) continue
                 hourly.add(
                     HourlyPoint(
@@ -131,7 +136,7 @@ object WeatherCacheCodec {
                         humidityPercent = h.intv("humidityPercent"),
                         windSpeedKmh = h.dbl("windSpeedKmh"),
                         windGustsKmh = h.dbl("windGustsKmh"),
-                        isDay = h.optBoolean("isDay", true)
+                        isDay = h.optStrictBooleanOrNull("isDay") ?: true
                     )
                 )
             }
@@ -140,7 +145,7 @@ object WeatherCacheCodec {
         o.optJSONArray("daily")?.let { array ->
             for (i in 0 until array.length()) {
                 val d = array.optJSONObject(i) ?: continue
-                val date = d.optString("date", "")
+                val date = d.optStringOrNull("date").orEmpty()
                 if (date.isBlank()) continue
                 daily.add(
                     DailyPoint(
@@ -160,11 +165,11 @@ object WeatherCacheCodec {
             }
         }
         return Forecast(
-            timezone = o.optString("timezone", "Europe/Istanbul"),
-            utcOffsetSeconds = o.optInt("utcOffsetSeconds", 0),
-            fetchedAt = o.optLong("fetchedAt", 0L),
-            latitude = o.optDouble("latitude", 0.0),
-            longitude = o.optDouble("longitude", 0.0),
+            timezone = o.optStringOrNull("timezone") ?: "Europe/Istanbul",
+            utcOffsetSeconds = o.optStrictIntOrNull("utcOffsetSeconds") ?: 0,
+            fetchedAt = o.optStrictLongOrNull("fetchedAt") ?: 0L,
+            latitude = o.optStrictDoubleOrNull("latitude") ?: 0.0,
+            longitude = o.optStrictDoubleOrNull("longitude") ?: 0.0,
             current = current,
             hourly = hourly,
             daily = daily
@@ -174,20 +179,20 @@ object WeatherCacheCodec {
     private fun encodeAirQuality(a: AirQuality): JSONObject = JSONObject().apply {
         put("time", a.time)
         putN("europeanAqi", a.europeanAqi)
-        putN("pm25", a.pm25)
-        putN("pm10", a.pm10)
-        putN("ozone", a.ozone)
-        putN("nitrogenDioxide", a.nitrogenDioxide)
-        putN("alderPollen", a.alderPollen)
-        putN("birchPollen", a.birchPollen)
-        putN("grassPollen", a.grassPollen)
-        putN("mugwortPollen", a.mugwortPollen)
-        putN("olivePollen", a.olivePollen)
-        putN("ragweedPollen", a.ragweedPollen)
+        putFinite("pm25", a.pm25)
+        putFinite("pm10", a.pm10)
+        putFinite("ozone", a.ozone)
+        putFinite("nitrogenDioxide", a.nitrogenDioxide)
+        putFinite("alderPollen", a.alderPollen)
+        putFinite("birchPollen", a.birchPollen)
+        putFinite("grassPollen", a.grassPollen)
+        putFinite("mugwortPollen", a.mugwortPollen)
+        putFinite("olivePollen", a.olivePollen)
+        putFinite("ragweedPollen", a.ragweedPollen)
     }
 
     private fun decodeAirQuality(o: JSONObject): AirQuality = AirQuality(
-        time = o.optString("time", ""),
+        time = o.optStringOrNull("time") ?: "",
         europeanAqi = o.intv("europeanAqi"),
         pm25 = o.dbl("pm25"),
         pm10 = o.dbl("pm10"),
@@ -205,20 +210,17 @@ object WeatherCacheCodec {
         put(key, value ?: JSONObject.NULL)
     }
 
-    private fun JSONObject.dbl(key: String): Double? {
-        if (!has(key) || isNull(key)) return null
-        val value = optDouble(key, Double.NaN)
-        return if (value.isNaN()) null else value
+    private fun JSONObject.putFinite(key: String, value: Double?) {
+        if (value != null && !value.isFinite()) {
+            throw IllegalArgumentException("Sonlu olmayan değer kodlanamaz: $key")
+        }
+        putN(key, value)
     }
 
-    private fun JSONObject.intv(key: String): Int? {
-        if (!has(key) || isNull(key)) return null
-        val value = optInt(key, Int.MIN_VALUE)
-        return if (value == Int.MIN_VALUE) null else value
-    }
+    private fun JSONObject.dbl(key: String): Double? = optStrictDoubleOrNull(key)
 
-    private fun JSONObject.str(key: String): String? {
-        if (!has(key) || isNull(key)) return null
-        return optString(key).takeIf { it.isNotEmpty() }
-    }
+    private fun JSONObject.intv(key: String): Int? = optStrictIntOrNull(key)
+
+    private fun JSONObject.str(key: String): String? =
+        optStringOrNull(key)?.takeIf { it.isNotEmpty() }
 }

@@ -2,9 +2,11 @@ package com.lyldz.rasit.di
 
 import android.app.Application
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.preferencesDataStoreFile
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.preferencesDataStoreFile
 import com.lyldz.rasit.alerts.AlertStateStore
 import com.lyldz.rasit.alerts.NotificationHelper
 import com.lyldz.rasit.data.cache.WeatherCacheStore
@@ -25,10 +27,14 @@ import com.lyldz.rasit.widget.WidgetUpdater
 class AppContainer(private val app: Application) {
 
     private val prefsDataStore: DataStore<Preferences> =
-        PreferenceDataStoreFactory.create { app.preferencesDataStoreFile("rasit_prefs") }
+        PreferenceDataStoreFactory.create(
+            ReplaceFileCorruptionHandler { emptyPreferences() }
+        ) { app.preferencesDataStoreFile("rasit_prefs") }
 
     private val cacheDataStore: DataStore<Preferences> =
-        PreferenceDataStoreFactory.create { app.preferencesDataStoreFile("rasit_cache") }
+        PreferenceDataStoreFactory.create(
+            ReplaceFileCorruptionHandler { emptyPreferences() }
+        ) { app.preferencesDataStoreFile("rasit_cache") }
 
     val settingsRepository: SettingsRepository = SettingsRepository(prefsDataStore)
     val cityRepository: CityRepository = CityRepository(prefsDataStore)

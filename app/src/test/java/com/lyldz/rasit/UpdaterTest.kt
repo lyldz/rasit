@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -27,8 +28,10 @@ import java.net.URL
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class UpdaterTest {
@@ -561,6 +564,227 @@ class UpdaterTest {
             assertTrue(job.isCancelled)
             assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".apk") })
         } finally {
+            dir.deleteRecursively()
+            server.stop(0)
+            (server.executor as? ExecutorService)?.shutdownNow()
+        }
+    }
+
+    @Test
+    fun downloadToDir_cancellationWhileWaitingForResponseCodeAbortsPromptly() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        val requestSeen = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        server.createContext("/hang") { exchange ->
+            requestSeen.countDown()
+            try {
+                release.await(15, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            exchange.close()
+        }
+        server.start()
+        val dir = Files.createTempDirectory("rasit-dl-hang").toFile()
+        try {
+            val port = server.address.port
+            val info = UpdateInfo(
+                version = "v0.1.2",
+                downloadUrl = "http://127.0.0.1:$port/hang",
+                notes = "",
+                sizeBytes = 4096L,
+                sha256Url = null
+            )
+            val job = launch(Dispatchers.Default) {
+                Updater.downloadToDir(
+                    info = info,
+                    dir = dir,
+                    onProgress = { _, _ -> },
+                    verifyApk = { true },
+                    urlValidator = { true },
+                    redirectValidator = localRedirect(port)
+                )
+            }
+            assertTrue(requestSeen.await(5, TimeUnit.SECONDS))
+            withTimeout(3_000) { job.cancelAndJoin() }
+            assertTrue(job.isCancelled)
+            assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".apk") })
+        } finally {
+            release.countDown()
+            dir.deleteRecursively()
+            server.stop(0)
+            (server.executor as? ExecutorService)?.shutdownNow()
+        }
+    }
+
+    @Test
+    fun fetchLatest_cancellationWhileBodyStalledReturnsPromptly() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        val requestSeen = CountDownLatch(1)
+        val bodyStarted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        server.createContext("/releases") { exchange ->
+            requestSeen.countDown()
+            try {
+                exchange.sendResponseHeaders(200, 1000)
+                exchange.responseBody.use { out ->
+                    out.write(42)
+                    out.flush()
+                    bodyStarted.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                }
+            } catch (_: IOException) {
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val job = launch(Dispatchers.Default) {
+                runCatching {
+                    Updater.fetchLatest(
+                        "http://127.0.0.1:$port/releases",
+                        isAllowedUrl = { it.host == "127.0.0.1" && it.port == port }
+                    )
+                }
+            }
+            assertTrue(requestSeen.await(5, TimeUnit.SECONDS))
+            assertTrue(bodyStarted.await(5, TimeUnit.SECONDS))
+            delay(150)
+            val start = System.nanoTime()
+            job.cancel()
+            val cancelMs = (System.nanoTime() - start) / 1_000_000
+            assertTrue("fetchLatest cancel() ${cancelMs}ms blokladı", cancelMs < 1_000)
+            withTimeout(3_000) { job.join() }
+            assertTrue(job.isCancelled)
+        } finally {
+            release.countDown()
+            server.stop(0)
+            (server.executor as? ExecutorService)?.shutdownNow()
+        }
+    }
+
+    @Test
+    fun downloadToDir_cancellationWhileBodyStalledReturnsPromptlyAndCleansTempFile() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        val requestSeen = CountDownLatch(1)
+        val bodyStarted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        server.createContext("/stall-apk") { exchange ->
+            requestSeen.countDown()
+            try {
+                exchange.sendResponseHeaders(200, 1000)
+                exchange.responseBody.use { out ->
+                    out.write(42)
+                    out.flush()
+                    bodyStarted.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                }
+            } catch (_: IOException) {
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+        server.start()
+        val dir = Files.createTempDirectory("rasit-dl-stall").toFile()
+        try {
+            val port = server.address.port
+            val info = UpdateInfo(
+                version = "v0.1.2",
+                downloadUrl = "http://127.0.0.1:$port/stall-apk",
+                notes = "",
+                sizeBytes = 4096L,
+                sha256Url = null
+            )
+            val progressStarted = CompletableDeferred<Unit>()
+            val job = launch(Dispatchers.Default) {
+                Updater.downloadToDir(
+                    info = info,
+                    dir = dir,
+                    onProgress = { done, _ -> if (done > 0L) progressStarted.complete(Unit) },
+                    verifyApk = { true },
+                    urlValidator = { true },
+                    redirectValidator = localRedirect(port)
+                )
+            }
+            assertTrue(requestSeen.await(5, TimeUnit.SECONDS))
+            assertTrue(bodyStarted.await(5, TimeUnit.SECONDS))
+            withTimeout(5_000) { progressStarted.await() }
+            delay(150)
+            val start = System.nanoTime()
+            job.cancel()
+            val cancelMs = (System.nanoTime() - start) / 1_000_000
+            assertTrue("downloadToDir cancel() ${cancelMs}ms blokladı", cancelMs < 1_000)
+            withTimeout(3_000) { job.join() }
+            assertTrue(job.isCancelled)
+            assertTrue(dir.listFiles().orEmpty().isEmpty())
+        } finally {
+            release.countDown()
+            dir.deleteRecursively()
+            server.stop(0)
+            (server.executor as? ExecutorService)?.shutdownNow()
+        }
+    }
+
+    @Test
+    fun downloadToDir_cancellationWhileShaFetchBodyStalledReturnsPromptlyAndCleansUp() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        val shaRequestSeen = CountDownLatch(1)
+        val shaBodyStarted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        server.createContext("/stall-sha") { exchange ->
+            shaRequestSeen.countDown()
+            try {
+                exchange.sendResponseHeaders(200, 1000)
+                exchange.responseBody.use { out ->
+                    out.write(42)
+                    out.flush()
+                    shaBodyStarted.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                }
+            } catch (_: IOException) {
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+        server.start()
+        val dir = Files.createTempDirectory("rasit-dl-sha-stall").toFile()
+        try {
+            val port = server.address.port
+            val info = UpdateInfo(
+                version = "v0.1.2",
+                downloadUrl = "http://127.0.0.1:$port/apk-not-expected",
+                notes = "",
+                sizeBytes = 4096L,
+                sha256Url = "http://127.0.0.1:$port/stall-sha"
+            )
+            val job = launch(Dispatchers.Default) {
+                Updater.downloadToDir(
+                    info = info,
+                    dir = dir,
+                    onProgress = { _, _ -> },
+                    verifyApk = { true },
+                    urlValidator = { true },
+                    redirectValidator = localRedirect(port)
+                )
+            }
+            assertTrue(shaRequestSeen.await(5, TimeUnit.SECONDS))
+            assertTrue(shaBodyStarted.await(5, TimeUnit.SECONDS))
+            delay(150)
+            val start = System.nanoTime()
+            job.cancel()
+            val cancelMs = (System.nanoTime() - start) / 1_000_000
+            assertTrue("fetchTextBlocking cancel() ${cancelMs}ms blokladı", cancelMs < 1_000)
+            withTimeout(3_000) { job.join() }
+            assertTrue(job.isCancelled)
+            assertTrue(dir.listFiles().orEmpty().isEmpty())
+        } finally {
+            release.countDown()
             dir.deleteRecursively()
             server.stop(0)
             (server.executor as? ExecutorService)?.shutdownNow()
