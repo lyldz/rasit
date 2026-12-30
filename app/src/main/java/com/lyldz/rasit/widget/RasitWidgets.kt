@@ -2,12 +2,16 @@ package com.lyldz.rasit.widget
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
+import androidx.glance.Image
+import androidx.glance.ImageProvider
+import androidx.glance.LocalContext
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
@@ -18,7 +22,9 @@ import androidx.glance.background
 import androidx.glance.color.ColorProvider as DayNightColor
 import androidx.glance.unit.ColorProvider
 import androidx.glance.layout.Alignment
+import androidx.glance.layout.Box
 import androidx.glance.layout.Column
+import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
@@ -36,11 +42,30 @@ import kotlinx.coroutines.CancellationException
 
 /** Arduaz & Taş paleti (Glance renk sağlayıcıları). */
 private object WidgetPalette {
-    val background = DayNightColor(day = Color(0xFFF5F4EF), night = Color(0xFF000000))
-    val surface = DayNightColor(day = Color(0xFFECEAE2), night = Color(0xFF101214))
-    val text = DayNightColor(day = Color(0xFF17191C), night = Color(0xFFECEBE6))
-    val muted = DayNightColor(day = Color(0xFF535A61), night = Color(0xFF98A1A8))
-    val accent = DayNightColor(day = Color(0xFF285875), night = Color(0xFF6BA4C8))
+    val background = DayNightColor(
+        day = Color(WidgetPaletteSpec.LIGHT_BACKGROUND),
+        night = Color(WidgetPaletteSpec.DARK_BACKGROUND)
+    )
+    val surface = DayNightColor(
+        day = Color(WidgetPaletteSpec.LIGHT_SURFACE),
+        night = Color(WidgetPaletteSpec.DARK_SURFACE)
+    )
+    val text = DayNightColor(
+        day = Color(WidgetPaletteSpec.LIGHT_TEXT),
+        night = Color(WidgetPaletteSpec.DARK_TEXT)
+    )
+    val muted = DayNightColor(
+        day = Color(WidgetPaletteSpec.LIGHT_MUTED),
+        night = Color(WidgetPaletteSpec.DARK_MUTED)
+    )
+    val accent = DayNightColor(
+        day = Color(WidgetPaletteSpec.LIGHT_ACCENT),
+        night = Color(WidgetPaletteSpec.DARK_ACCENT)
+    )
+    val warn = DayNightColor(
+        day = Color(WidgetPaletteSpec.LIGHT_WARN),
+        night = Color(WidgetPaletteSpec.DARK_WARN)
+    )
 }
 
 private fun textStyle(
@@ -172,6 +197,148 @@ private fun MediumContent(context: Context, data: WidgetData?) {
     }
 }
 
+@Composable
+private fun CurveContent(
+    data: WidgetData?,
+    model: WidgetCurveModel?,
+    curveBitmap: Bitmap?
+) {
+    // Glance composition içinde Compose UI LocalContext kullanılmaz; Glance'ın kendi
+    // sağladığı LocalContext (#3 P1-01 regresyonu) kullanılır.
+    val context = LocalContext.current
+    Column(
+        modifier = GlanceModifier
+            .fillMaxSize()
+            .background(WidgetPalette.background)
+            .padding(10.dp)
+            .clickable(openAppAction(context))
+    ) {
+        if (data == null) {
+            Text("Rasıt", style = textStyle(WidgetPalette.text, 15, bold = true))
+            Spacer(GlanceModifier.height(4.dp))
+            Text("Şehir ekleyip veriyi yenileyin.", style = textStyle(WidgetPalette.muted, 12))
+            return@Column
+        }
+        Row(
+            modifier = GlanceModifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Vertical.CenterVertically
+        ) {
+            Column(modifier = GlanceModifier.defaultWeight()) {
+                Text(
+                    text = data.cityName,
+                    style = textStyle(WidgetPalette.text, 13, bold = true),
+                    maxLines = 1
+                )
+                Text(
+                    text = data.condition,
+                    style = textStyle(WidgetPalette.muted, 11),
+                    maxLines = 1
+                )
+            }
+            Text(
+                text = Units.formatTemp(data.temperatureC, data.tempUnit),
+                style = textStyle(WidgetPalette.accent, 24, bold = true, numeric = true),
+                maxLines = 1
+            )
+        }
+        Spacer(GlanceModifier.height(4.dp))
+        if (model == null || !model.hasTemperatureCurve) {
+            Box(
+                modifier = GlanceModifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .background(WidgetPalette.surface)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Column {
+                    Text(
+                        text = "Tahmin verisi yok.",
+                        style = textStyle(WidgetPalette.text, 12, bold = true),
+                        maxLines = 1
+                    )
+                    Spacer(GlanceModifier.height(2.dp))
+                    Text(
+                        text = "Saatlik tahmin bulunamadı.",
+                        style = textStyle(WidgetPalette.muted, 10),
+                        maxLines = 1
+                    )
+                }
+            }
+        } else {
+            Box(
+                modifier = GlanceModifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .background(WidgetPalette.surface)
+                    .padding(2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (curveBitmap != null) {
+                    Image(
+                        provider = ImageProvider(curveBitmap),
+                        contentDescription = WidgetCurveMath.curveDescription(model, data.tempUnit),
+                        modifier = GlanceModifier.fillMaxSize(),
+                        contentScale = ContentScale.FillBounds
+                    )
+                } else {
+                    Text(
+                        text = "Grafik çizilemedi.",
+                        style = textStyle(WidgetPalette.muted, 11),
+                        maxLines = 1
+                    )
+                }
+            }
+            Spacer(GlanceModifier.height(3.dp))
+            Row(
+                modifier = GlanceModifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Vertical.CenterVertically
+            ) {
+                model.hours.forEachIndexed { index, hour ->
+                    Column(
+                        modifier = GlanceModifier.defaultWeight(),
+                        horizontalAlignment = Alignment.Horizontal.CenterHorizontally
+                    ) {
+                        Text(
+                            text = WidgetCurveMath.formatHourLabel(index, hour.time),
+                            style = textStyle(WidgetPalette.muted, 9, numeric = true),
+                            maxLines = 1
+                        )
+                        Text(
+                            text = Units.formatTemp(hour.temperatureC, data.tempUnit),
+                            style = textStyle(WidgetPalette.text, 10, bold = true, numeric = true),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            Spacer(GlanceModifier.height(3.dp))
+            val summary = model.rainSummary
+            Row(
+                modifier = GlanceModifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Vertical.CenterVertically
+            ) {
+                Text(
+                    text = WidgetCurveMath.rainSummaryText(summary),
+                    modifier = GlanceModifier.defaultWeight(),
+                    style = textStyle(
+                        if (summary.hasRain) WidgetPalette.warn else WidgetPalette.muted,
+                        11,
+                        bold = summary.hasRain,
+                        numeric = true
+                    ),
+                    maxLines = 1
+                )
+                Text(
+                    text = "Güncellendi ${TimeFormat.formatLocalClock(data.updatedAt, data.utcOffsetSeconds)}",
+                    style = textStyle(WidgetPalette.muted, 9, numeric = true),
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
 class RasitSmallWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val data = WidgetDataLoader.load(context)
@@ -186,12 +353,38 @@ class RasitMediumWidget : GlanceAppWidget() {
     }
 }
 
+class RasitCurveWidget : GlanceAppWidget() {
+    override suspend fun provideGlance(context: Context, id: GlanceId) {
+        val data = WidgetDataLoader.load(context)
+        val model = data?.let { WidgetCurveMath.buildModel(it.curveHours) }
+        val bitmap = model
+            ?.takeIf { it.hasTemperatureCurve }
+            ?.let { safeModel ->
+                try {
+                    WidgetCurveRenderer.render(
+                        safeModel,
+                        WidgetCurveRenderer.isNightMode(context)
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        provideContent { CurveContent(data, model, bitmap) }
+    }
+}
+
 class RasitSmallWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = RasitSmallWidget()
 }
 
 class RasitMediumWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = RasitMediumWidget()
+}
+
+class RasitCurveWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = RasitCurveWidget()
 }
 
 /** Widget güncelleme sınırı; testlerde sahte uygulama ile değiştirilebilir. */
@@ -201,13 +394,29 @@ interface WidgetUpdater {
 
 class GlanceWidgetUpdater(private val context: Context) : WidgetUpdater {
     override suspend fun updateAll() {
-        for (widget in listOf(RasitSmallWidget(), RasitMediumWidget())) {
-            try {
-                widget.updateAll(context)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // Widget güncellenemediyse uygulama akışını bozma.
+        updateAllWidgets(context, widgetsForUpdate())
+    }
+
+    companion object {
+        /** Üretimde güncellenen üç widget (küçük 2x2, orta 4x2, saatlik eğri 4x2). */
+        internal fun widgetsForUpdate(): List<GlanceAppWidget> = listOf(
+            RasitSmallWidget(),
+            RasitMediumWidget(),
+            RasitCurveWidget()
+        )
+
+        internal suspend fun updateAllWidgets(
+            context: Context,
+            widgets: List<GlanceAppWidget>
+        ) {
+            for (widget in widgets) {
+                try {
+                    widget.updateAll(context)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Widget güncellenemediyse uygulama akışını bozma.
+                }
             }
         }
     }
