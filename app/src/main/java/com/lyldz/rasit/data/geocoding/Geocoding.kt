@@ -5,6 +5,10 @@ import com.lyldz.rasit.data.model.SavedCity
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
 import com.lyldz.rasit.data.weather.HttpJsonClient
+import com.lyldz.rasit.util.Coordinates
+import com.lyldz.rasit.util.optStrictDoubleOrNull
+import com.lyldz.rasit.util.optStrictLongOrNull
+import com.lyldz.rasit.util.optStrictStringOrNull
 import org.json.JSONObject
 import java.net.URLEncoder
 
@@ -22,14 +26,14 @@ object GeocodingParser {
         val cities = ArrayList<SavedCity>(results.length())
         for (i in 0 until results.length()) {
             val item = results.optJSONObject(i) ?: continue
-            val name = item.optString("name", "").trim()
+            val name = item.optStrictStringOrNull("name")?.trim().orEmpty()
             if (name.isEmpty()) continue
-            val latitude = item.optDouble("latitude", Double.NaN)
-            val longitude = item.optDouble("longitude", Double.NaN)
-            if (latitude.isNaN() || longitude.isNaN()) continue
-            val admin1 = item.optString("admin1", "").trim()
-            val country = item.optString("country", "").trim()
-            val id = item.optLong("id", 0L).takeIf { it > 0L }?.toString()
+            val latitude = item.optStrictDoubleOrNull("latitude") ?: continue
+            val longitude = item.optStrictDoubleOrNull("longitude") ?: continue
+            if (!Coordinates.isValid(latitude, longitude)) continue
+            val admin1 = item.optStrictStringOrNull("admin1")?.trim().orEmpty()
+            val country = item.optStrictStringOrNull("country")?.trim().orEmpty()
+            val id = item.optStrictLongOrNull("id")?.takeIf { it > 0L }?.toString()
                 ?: "${latitude}_${longitude}"
             val regionParts = buildList {
                 if (admin1.isNotEmpty() && admin1 != name) add(admin1)

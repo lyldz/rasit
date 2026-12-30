@@ -4,6 +4,7 @@ import com.lyldz.rasit.data.model.AirQuality
 import com.lyldz.rasit.data.model.Forecast
 import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.model.WeatherDataSource
+import com.lyldz.rasit.util.Coordinates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -40,6 +41,7 @@ class OpenMeteoWeatherDataSource(
         }
 
     fun buildForecastUrl(latitude: Double, longitude: Double): String {
+        require(Coordinates.isValid(latitude, longitude)) { "Geçersiz koordinat" }
         val lat = String.format(Locale.ROOT, "%.4f", latitude)
         val lon = String.format(Locale.ROOT, "%.4f", longitude)
         return buildString {
@@ -57,6 +59,7 @@ class OpenMeteoWeatherDataSource(
     }
 
     fun buildAirQualityUrl(latitude: Double, longitude: Double): String {
+        require(Coordinates.isValid(latitude, longitude)) { "Geçersiz koordinat" }
         val lat = String.format(Locale.ROOT, "%.4f", latitude)
         val lon = String.format(Locale.ROOT, "%.4f", longitude)
         return buildString {

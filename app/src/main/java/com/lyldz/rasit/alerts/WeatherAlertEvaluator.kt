@@ -1,5 +1,6 @@
 package com.lyldz.rasit.alerts
 
+import com.lyldz.rasit.data.cache.CacheFreshness
 import com.lyldz.rasit.data.model.Forecast
 import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.weather.ForecastSelector
@@ -71,7 +72,7 @@ object WeatherAlertEvaluator {
         val peakProbability = rainPeak?.let { RainSignal.effectiveProbability(it) } ?: 0
         if (rainPeak != null) {
             val signature = "rain:${rainPeak.time.take(13)}"
-            val cooldownPassed = now - state.lastRainAt >= RAIN_COOLDOWN_MS
+            val cooldownPassed = CacheFreshness.ageMs(state.lastRainAt, now) >= RAIN_COOLDOWN_MS
             if (signature != state.lastRainSignature && cooldownPassed) {
                 val peakMm = rainPeak.precipitationMm ?: 0.0
                 val peakPrecipText = Units.formatPrecip(peakMm)
@@ -114,7 +115,7 @@ object WeatherAlertEvaluator {
             val worst = candidates.maxWithOrNull(SEVERE_COMPARATOR)
             if (worst != null) {
                 val signature = "severe:${worst.time.take(13)}"
-                val cooldownPassed = now - state.lastSevereAt >= SEVERE_COOLDOWN_MS
+                val cooldownPassed = CacheFreshness.ageMs(state.lastSevereAt, now) >= SEVERE_COOLDOWN_MS
                 if (signature != state.lastSevereSignature && cooldownPassed) {
                     alerts.add(
                         WeatherAlert(

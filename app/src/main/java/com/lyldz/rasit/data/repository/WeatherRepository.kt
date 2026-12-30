@@ -8,6 +8,10 @@ import com.lyldz.rasit.data.model.WeatherDataSource
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 data class RefreshOutcome(
     val cached: CachedWeather?,
@@ -22,9 +26,13 @@ class WeatherRepository(
     private val cacheStore: WeatherCacheStore,
     private val dataSourceFactory: (Settings) -> WeatherDataSource
 ) {
+    private val generations = ConcurrentHashMap<String, AtomicLong>()
+    private val cacheLocks = ConcurrentHashMap<String, Mutex>()
+
     suspend fun loadCached(cityId: String): CachedWeather? = cacheStore.load(cityId)
 
     suspend fun refresh(city: SavedCity, settings: Settings): RefreshOutcome {
+        val generation = generations.computeIfAbsent(city.id) { AtomicLong() }.incrementAndGet()
         val previous = cacheStore.load(city.id)
         settings.customServerValidationError()?.let {
             return RefreshOutcome(previous, WeatherError.InvalidServer)
@@ -51,8 +59,24 @@ class WeatherRepository(
                 fetchedAt = forecast.fetchedAt,
                 airQualityFailed = airQuality == null
             )
-            cacheStore.save(city.id, snapshot)
-            RefreshOutcome(snapshot, null)
+            val lock = cacheLocks.computeIfAbsent(city.id) { Mutex() }
+            var result: CachedWeather? = snapshot
+            try {
+                lock.withLock {
+                    if (generations[city.id]?.get() != generation) {
+                        result = cacheStore.load(city.id)
+                    } else {
+                        cacheStore.save(city.id, snapshot)
+                        result = snapshot
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Önbellek dosyası yazılamasa bile başarılı ağ sonucu kaybedilmez.
+                result = snapshot
+            }
+            RefreshOutcome(result, null)
         } catch (e: WeatherException) {
             RefreshOutcome(previous, e.error)
         } catch (e: CancellationException) {

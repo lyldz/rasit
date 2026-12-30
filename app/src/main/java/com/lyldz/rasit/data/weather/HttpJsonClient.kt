@@ -5,6 +5,7 @@ import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -14,6 +15,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.UnknownHostException
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Hava durumu / geocoding / radar JSON uç noktaları için hafif HTTP istemcisi.
@@ -34,10 +36,14 @@ class HttpJsonClient(
     private val redirectValidator: (URL, URL) -> Boolean = ::isAllowedRedirectUrl
 ) {
 
+    @OptIn(InternalCoroutinesApi::class)
     suspend fun get(url: String): String = withContext(Dispatchers.IO) {
-        var connection: HttpURLConnection? = null
-        val disconnectOnCancel = currentCoroutineContext()[Job]?.invokeOnCompletion {
-            runCatching { connection?.disconnect() }
+        val connection = AtomicReference<HttpURLConnection?>(null)
+        val disconnectOnCancel = currentCoroutineContext()[Job]?.invokeOnCompletion(
+            onCancelling = true,
+            invokeImmediately = true
+        ) {
+            runCatching { connection.get()?.disconnect() }
         }
         try {
             val initial = URL(url)
@@ -56,12 +62,13 @@ class HttpJsonClient(
                     setRequestProperty("Accept", "application/json")
                     setRequestProperty("User-Agent", "Rasit/${BuildConfig.VERSION_NAME} (Android)")
                 }
-                connection = conn
+                connection.set(conn)
+                currentCoroutineContext().ensureActive()
                 val code = conn.responseCode
                 if (code in 300..399 && code != 304) {
                     val location = conn.getHeaderField("Location")
                     conn.disconnect()
-                    connection = null
+                    connection.set(null)
                     if (redirects >= maxRedirects || location.isNullOrBlank()) {
                         throw WeatherException(WeatherError.Network)
                     }
@@ -91,7 +98,7 @@ class HttpJsonClient(
             throw WeatherException(WeatherError.Network)
         } finally {
             disconnectOnCancel?.dispose()
-            connection?.disconnect()
+            connection.getAndSet(null)?.disconnect()
         }
     }
 

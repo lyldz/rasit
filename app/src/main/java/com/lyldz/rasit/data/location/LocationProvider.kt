@@ -8,6 +8,7 @@ import android.location.Location
 import android.location.LocationManager
 import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
+import com.lyldz.rasit.util.Coordinates
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -42,13 +43,16 @@ class LocationProvider(private val context: Context) {
             .maxByOrNull { it.time }
 
         if (lastKnown != null && System.currentTimeMillis() - lastKnown.time <= RECENT_LOCATION_MS) {
-            return@withContext GeoPoint(lastKnown.latitude, lastKnown.longitude)
+            lastKnown.toGeoPointOrNull()?.let { return@withContext it }
         }
 
         val fresh = fetchFreshLocation(manager, enabledProviders.first())
         val chosen = fresh ?: lastKnown
-        chosen?.let { GeoPoint(it.latitude, it.longitude) }
+        chosen?.toGeoPointOrNull()
     }
+
+    private fun Location.toGeoPointOrNull(): GeoPoint? =
+        if (Coordinates.isValid(latitude, longitude)) GeoPoint(latitude, longitude) else null
 
     @SuppressLint("MissingPermission")
     private suspend fun fetchFreshLocation(manager: LocationManager, provider: String): Location? {

@@ -50,21 +50,25 @@ internal fun serverPresetOrDefault(raw: String?): ServerPreset =
     raw?.let { name -> ServerPreset.values().firstOrNull { it.name == name } } ?: ServerPreset.OPEN_METEO
 
 fun Preferences.toSettings(): Settings = Settings(
-    theme = this[PrefKeys.THEME].toEnum(ThemeMode.values(), ThemeMode.SYSTEM),
-    tempUnit = this[PrefKeys.TEMP_UNIT].toEnum(TempUnit.values(), TempUnit.CELSIUS),
-    windUnit = this[PrefKeys.WIND_UNIT].toEnum(WindUnit.values(), WindUnit.KMH),
-    model = this[PrefKeys.MODEL].toEnum(ForecastModel.values(), ForecastModel.AUTO),
-    serverPreset = serverPresetOrDefault(this[PrefKeys.SERVER_PRESET]),
-    customServerUrl = this[PrefKeys.CUSTOM_SERVER_URL] ?: "",
-    geoEnabled = this[PrefKeys.GEO_ENABLED] ?: true,
-    customGeocodingUrl = this[PrefKeys.CUSTOM_GEOCODING_URL] ?: "",
-    notificationsEnabled = this[PrefKeys.NOTIFICATIONS_ENABLED] ?: true,
-    liveNotificationEnabled = this[PrefKeys.LIVE_NOTIFICATION_ENABLED] ?: true,
-    rainThresholdPercent = (this[PrefKeys.RAIN_THRESHOLD] ?: 50).coerceIn(5, 95),
-    severeWeatherEnabled = this[PrefKeys.SEVERE_WEATHER_ENABLED] ?: true
+    theme = this.getOrNull(PrefKeys.THEME).toEnum(ThemeMode.values(), ThemeMode.SYSTEM),
+    tempUnit = this.getOrNull(PrefKeys.TEMP_UNIT).toEnum(TempUnit.values(), TempUnit.CELSIUS),
+    windUnit = this.getOrNull(PrefKeys.WIND_UNIT).toEnum(WindUnit.values(), WindUnit.KMH),
+    model = this.getOrNull(PrefKeys.MODEL).toEnum(ForecastModel.values(), ForecastModel.AUTO),
+    serverPreset = serverPresetOrDefault(this.getOrNull(PrefKeys.SERVER_PRESET)),
+    customServerUrl = this.getOrNull(PrefKeys.CUSTOM_SERVER_URL) ?: "",
+    geoEnabled = this.getOrNull(PrefKeys.GEO_ENABLED) ?: true,
+    customGeocodingUrl = this.getOrNull(PrefKeys.CUSTOM_GEOCODING_URL) ?: "",
+    notificationsEnabled = this.getOrNull(PrefKeys.NOTIFICATIONS_ENABLED) ?: true,
+    liveNotificationEnabled = this.getOrNull(PrefKeys.LIVE_NOTIFICATION_ENABLED) ?: true,
+    rainThresholdPercent = (this.getOrNull(PrefKeys.RAIN_THRESHOLD) ?: 50).coerceIn(5, 95),
+    severeWeatherEnabled = this.getOrNull(PrefKeys.SEVERE_WEATHER_ENABLED) ?: true
 )
 
 class SettingsRepository(private val dataStore: DataStore<Preferences>) {
+
+    init {
+        dataStore.ensureCorruptionRecovery()
+    }
 
     val settings: Flow<Settings> = dataStore.data
         .catch { error ->

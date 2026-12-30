@@ -27,8 +27,10 @@ import java.net.URL
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class UpdaterTest {
@@ -561,6 +563,54 @@ class UpdaterTest {
             assertTrue(job.isCancelled)
             assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".apk") })
         } finally {
+            dir.deleteRecursively()
+            server.stop(0)
+            (server.executor as? ExecutorService)?.shutdownNow()
+        }
+    }
+
+    @Test
+    fun downloadToDir_cancellationWhileWaitingForResponseCodeAbortsPromptly() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        val requestSeen = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        server.createContext("/hang") { exchange ->
+            requestSeen.countDown()
+            try {
+                release.await(15, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            exchange.close()
+        }
+        server.start()
+        val dir = Files.createTempDirectory("rasit-dl-hang").toFile()
+        try {
+            val port = server.address.port
+            val info = UpdateInfo(
+                version = "v0.1.2",
+                downloadUrl = "http://127.0.0.1:$port/hang",
+                notes = "",
+                sizeBytes = 4096L,
+                sha256Url = null
+            )
+            val job = launch(Dispatchers.Default) {
+                Updater.downloadToDir(
+                    info = info,
+                    dir = dir,
+                    onProgress = { _, _ -> },
+                    verifyApk = { true },
+                    urlValidator = { true },
+                    redirectValidator = localRedirect(port)
+                )
+            }
+            assertTrue(requestSeen.await(5, TimeUnit.SECONDS))
+            withTimeout(3_000) { job.cancelAndJoin() }
+            assertTrue(job.isCancelled)
+            assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".apk") })
+        } finally {
+            release.countDown()
             dir.deleteRecursively()
             server.stop(0)
             (server.executor as? ExecutorService)?.shutdownNow()

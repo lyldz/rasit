@@ -5,6 +5,10 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import com.lyldz.rasit.data.model.SavedCity
+import com.lyldz.rasit.util.Coordinates
+import com.lyldz.rasit.util.optStrictBooleanOrNull
+import com.lyldz.rasit.util.optStrictDoubleOrNull
+import com.lyldz.rasit.util.optStrictStringOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -17,6 +21,7 @@ object CityCodec {
     fun encode(cities: List<SavedCity>): String {
         val array = JSONArray()
         cities.forEach { c ->
+            require(Coordinates.isValid(c.latitude, c.longitude)) { "Geçersiz şehir koordinatı" }
             array.put(JSONObject().apply {
                 put("id", c.id)
                 put("name", c.name)
@@ -37,18 +42,21 @@ object CityCodec {
             val result = ArrayList<SavedCity>(array.length())
             for (i in 0 until array.length()) {
                 val o = array.optJSONObject(i) ?: continue
-                val id = o.optString("id", "")
-                val name = o.optString("name", "")
-                if (id.isBlank() || name.isBlank()) continue
+                val id = o.optStrictStringOrNull("id")
+                val name = o.optStrictStringOrNull("name")
+                if (id.isNullOrBlank() || name.isNullOrBlank()) continue
+                val latitude = o.optStrictDoubleOrNull("lat") ?: continue
+                val longitude = o.optStrictDoubleOrNull("lon") ?: continue
+                if (!Coordinates.isValid(latitude, longitude)) continue
                 result.add(
                     SavedCity(
                         id = id,
                         name = name,
-                        region = o.optString("region", ""),
-                        country = o.optString("country", "Türkiye"),
-                        latitude = o.optDouble("lat", 0.0),
-                        longitude = o.optDouble("lon", 0.0),
-                        isGps = o.optBoolean("gps", false)
+                        region = o.optStrictStringOrNull("region") ?: "",
+                        country = o.optStrictStringOrNull("country") ?: "Türkiye",
+                        latitude = latitude,
+                        longitude = longitude,
+                        isGps = o.optStrictBooleanOrNull("gps") ?: false
                     )
                 )
             }
@@ -61,55 +69,64 @@ object CityCodec {
 
 class CityRepository(private val dataStore: DataStore<Preferences>) {
 
+    init {
+        dataStore.ensureCorruptionRecovery()
+    }
+
     val cities: Flow<List<SavedCity>> = dataStore.data
         .catch { error ->
             if (error is IOException) emit(emptyPreferences()) else throw error
         }
-        .map { CityCodec.decode(it[PrefKeys.SAVED_CITIES]) }
+        .map { CityCodec.decode(it.getOrNull(PrefKeys.SAVED_CITIES)) }
         .distinctUntilChanged()
 
     val selectedCityId: Flow<String?> = dataStore.data
         .catch { error ->
             if (error is IOException) emit(emptyPreferences()) else throw error
         }
-        .map { it[PrefKeys.SELECTED_CITY] }
+        .map { it.getOrNull(PrefKeys.SELECTED_CITY) }
         .distinctUntilChanged()
 
     /** Şehri ekler; zaten varsa yalnızca seçer. Yeni eklendiyse true döner. */
     suspend fun addCity(city: SavedCity, select: Boolean = true): Boolean {
+        require(Coordinates.isValid(city.latitude, city.longitude)) { "Geçersiz şehir koordinatı" }
         var added = false
         dataStore.edit { prefs ->
-            val current = CityCodec.decode(prefs[PrefKeys.SAVED_CITIES])
+            val current = CityCodec.decode(prefs.getOrNull(PrefKeys.SAVED_CITIES))
             val existing = current.firstOrNull { it.id == city.id }
             if (existing == null) {
                 val next = if (city.isGps) listOf(city) + current else current + city
                 prefs[PrefKeys.SAVED_CITIES] = CityCodec.encode(next)
                 added = true
             }
-            if (select || prefs[PrefKeys.SELECTED_CITY] == null) {
+            if (select || prefs.getOrNull(PrefKeys.SELECTED_CITY) == null) {
                 prefs[PrefKeys.SELECTED_CITY] = city.id
             }
         }
         return added
     }
 
-    suspend fun updateGpsCity(city: SavedCity) {
+    suspend fun updateGpsCity(city: SavedCity, select: Boolean = true) {
+        require(Coordinates.isValid(city.latitude, city.longitude)) { "Geçersiz şehir koordinatı" }
         dataStore.edit { prefs ->
-            val current = CityCodec.decode(prefs[PrefKeys.SAVED_CITIES])
+            val current = CityCodec.decode(prefs.getOrNull(PrefKeys.SAVED_CITIES))
             val withoutGps = current.filterNot { it.isGps }
             val next = listOf(city) + withoutGps
             prefs[PrefKeys.SAVED_CITIES] = CityCodec.encode(next)
-            prefs[PrefKeys.SELECTED_CITY] = city.id
+            if (select) {
+                prefs[PrefKeys.SELECTED_CITY] = city.id
+            }
         }
     }
 
     suspend fun removeCity(id: String) {
         dataStore.edit { prefs ->
-            val current = CityCodec.decode(prefs[PrefKeys.SAVED_CITIES])
+            val current = CityCodec.decode(prefs.getOrNull(PrefKeys.SAVED_CITIES))
             val next = current.filterNot { it.id == id }
             prefs[PrefKeys.SAVED_CITIES] = CityCodec.encode(next)
-            if (prefs[PrefKeys.SELECTED_CITY] == id) {
-                prefs[PrefKeys.SELECTED_CITY] = next.firstOrNull()?.id.orEmpty()
+            if (prefs.getOrNull(PrefKeys.SELECTED_CITY) == id) {
+                next.firstOrNull()?.id?.let { prefs[PrefKeys.SELECTED_CITY] = it }
+                    ?: prefs.remove(PrefKeys.SELECTED_CITY)
             }
         }
     }
@@ -117,7 +134,7 @@ class CityRepository(private val dataStore: DataStore<Preferences>) {
     /** delta = -1 yukarı, +1 aşağı. */
     suspend fun moveCity(id: String, delta: Int) {
         dataStore.edit { prefs ->
-            val current = CityCodec.decode(prefs[PrefKeys.SAVED_CITIES]).toMutableList()
+            val current = CityCodec.decode(prefs.getOrNull(PrefKeys.SAVED_CITIES)).toMutableList()
             val index = current.indexOfFirst { it.id == id }
             val target = index + delta
             if (index < 0 || target !in current.indices) return@edit
@@ -129,7 +146,7 @@ class CityRepository(private val dataStore: DataStore<Preferences>) {
 
     suspend fun selectCity(id: String) {
         dataStore.edit { prefs ->
-            val current = CityCodec.decode(prefs[PrefKeys.SAVED_CITIES])
+            val current = CityCodec.decode(prefs.getOrNull(PrefKeys.SAVED_CITIES))
             if (current.any { it.id == id }) {
                 prefs[PrefKeys.SELECTED_CITY] = id
             }

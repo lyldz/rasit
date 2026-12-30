@@ -19,8 +19,10 @@ import org.junit.Test
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.URL
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class HttpJsonClientTest {
 
@@ -253,6 +255,45 @@ class HttpJsonClientTest {
             job.cancelAndJoin()
             assertTrue(job.isCancelled)
         } finally {
+            server.stop(0)
+            (server.executor as? ExecutorService)?.shutdownNow()
+        }
+    }
+
+    @Test
+    fun get_cancellationWhileWaitingForResponseCodeDisconnectsConnection() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.executor = Executors.newCachedThreadPool()
+        val requestSeen = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        server.createContext("/hang") { exchange ->
+            requestSeen.countDown()
+            try {
+                release.await(15, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            exchange.close()
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val client = HttpJsonClient(
+                connectTimeoutMs = 5_000,
+                readTimeoutMs = 20_000,
+                initialUrlValidator = { it.host == "127.0.0.1" && it.port == port },
+                redirectValidator = { _, target ->
+                    target.protocol == "http" && target.host == "127.0.0.1" && target.port == port
+                }
+            )
+            val job = launch(Dispatchers.Default) {
+                runCatching { client.get("http://127.0.0.1:$port/hang") }
+            }
+            assertTrue(requestSeen.await(5, TimeUnit.SECONDS))
+            withTimeout(3_000) { job.cancelAndJoin() }
+            assertTrue(job.isCancelled)
+        } finally {
+            release.countDown()
             server.stop(0)
             (server.executor as? ExecutorService)?.shutdownNow()
         }

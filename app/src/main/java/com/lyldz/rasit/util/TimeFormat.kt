@@ -23,10 +23,9 @@ object TimeFormat {
     /** "2026-12-29" → "29 Ara" */
     fun formatShortDate(isoDate: String?): String {
         if (isoDate == null || isoDate.length < 10) return "—"
-        val month = isoDate.substring(5, 7).toIntOrNull() ?: return "—"
-        val day = isoDate.substring(8, 10).toIntOrNull() ?: return "—"
-        if (month !in 1..12) return "—"
-        return "$day ${shortMonths[month - 1]}"
+        val date = runCatching { LocalDate.parse(isoDate) }.getOrNull() ?: return "—"
+        val month = shortMonths.getOrNull(date.monthValue - 1) ?: return "—"
+        return "${date.dayOfMonth} $month"
     }
 
     /** Gün listesinde ilk iki satır Bugün / Yarın, sonrası haftanın günü. */
@@ -56,13 +55,16 @@ object TimeFormat {
     }
 
     fun formatRadarClock(epochSeconds: Long, zone: ZoneId = ZoneId.systemDefault()): String =
-        Instant.ofEpochSecond(epochSeconds).atZone(zone).format(clock)
+        runCatching {
+            Instant.ofEpochSecond(epochSeconds).atZone(zone).format(clock)
+        }.getOrDefault("—")
 
-    fun formatRadarDateTime(epochSeconds: Long, zone: ZoneId = ZoneId.systemDefault()): String {
-        val dt = Instant.ofEpochSecond(epochSeconds).atZone(zone)
-        val month = shortMonths.getOrElse(dt.monthValue - 1) { "" }
-        return "${dt.dayOfMonth} $month ${dt.format(clock)}"
-    }
+    fun formatRadarDateTime(epochSeconds: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+        runCatching {
+            val dt = Instant.ofEpochSecond(epochSeconds).atZone(zone)
+            val month = shortMonths.getOrElse(dt.monthValue - 1) { "" }
+            "${dt.dayOfMonth} $month ${dt.format(clock)}"
+        }.getOrDefault("—")
 
     fun weekdayName(isoDate: String?): String {
         val date = runCatching { LocalDate.parse(isoDate ?: "") }.getOrNull() ?: return "—"

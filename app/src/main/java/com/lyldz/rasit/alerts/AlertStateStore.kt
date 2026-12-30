@@ -5,12 +5,18 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import com.lyldz.rasit.data.local.PrefKeys
+import com.lyldz.rasit.data.local.ensureCorruptionRecovery
+import com.lyldz.rasit.data.local.getOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import java.io.IOException
 
 class AlertStateStore(private val dataStore: DataStore<Preferences>) {
+
+    init {
+        dataStore.ensureCorruptionRecovery()
+    }
 
     suspend fun load(): AlertState {
         val prefs = try {
@@ -23,10 +29,10 @@ class AlertStateStore(private val dataStore: DataStore<Preferences>) {
             return AlertState()
         }
         return AlertState(
-            lastRainAt = prefs[PrefKeys.ALERT_LAST_RAIN_AT]?.toLongOrNull() ?: 0L,
-            lastRainSignature = prefs[PrefKeys.ALERT_LAST_RAIN_SIG],
-            lastSevereAt = prefs[PrefKeys.ALERT_LAST_SEVERE_AT]?.toLongOrNull() ?: 0L,
-            lastSevereSignature = prefs[PrefKeys.ALERT_LAST_SEVERE_SIG]
+            lastRainAt = prefs.getOrNull(PrefKeys.ALERT_LAST_RAIN_AT)?.toLongOrNull() ?: 0L,
+            lastRainSignature = prefs.getOrNull(PrefKeys.ALERT_LAST_RAIN_SIG),
+            lastSevereAt = prefs.getOrNull(PrefKeys.ALERT_LAST_SEVERE_AT)?.toLongOrNull() ?: 0L,
+            lastSevereSignature = prefs.getOrNull(PrefKeys.ALERT_LAST_SEVERE_SIG)
         )
     }
 
