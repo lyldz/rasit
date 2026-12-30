@@ -41,3 +41,20 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Screenshot golden doğrulama
+        id: screenshot-verify
+        run: |
+          chmod +x gradlew
+          ./gradlew verifyRoborazziDebug --no-daemon
+
+      - name: Screenshot fark görsellerini yükle
+        if: ${{ failure() && steps.screenshot-verify.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: roborazzi-debug-diff
+          path: |
+            app/build/outputs/roborazzi
+            app/build/test-results/roborazzi
+          if-no-files-found: ignore
+          retention-days: 7

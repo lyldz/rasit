@@ -221,4 +221,91 @@ class CitiesViewModelTest {
         }
     }
 
+    @Test
+    fun newSearchQueryDuringDebounce_cancelsEarlierRequestAndShowsOnlyLatest() = vmTest {
+        val deps = TestContainer()
+        var factoryCalls = 0
+        deps.geocodingFactory = {
+            factoryCalls++
+            FakeGeocodingDataSource(
+                listOf(
+                    testCity("geo:2", "Ankara"),
+                    testCity("geo:3", "Londra")
+                )
+            )
+        }
+        val vm = deps.citiesViewModel()
+        try {
+            advanceUntilIdle()
+            vm.onSearchQueryChange("lo")
+            assertEquals("lo", vm.search.value.query)
+            advanceTimeBy(100)
+            assertTrue(vm.search.value.externalLoading)
+
+            vm.onSearchQueryChange("ank")
+            assertEquals("ank", vm.search.value.query)
+            advanceUntilIdle()
+            assertEquals(1, factoryCalls)
+            val state = vm.search.value
+            assertEquals("ank", state.query)
+            assertFalse(state.externalLoading)
+            assertNull(state.externalError)
+            // "Ankara" yerel katalogda bulunduğu için dış sonuçlardan çıkarılır.
+            assertEquals(listOf("geo:3"), state.externalResults.map { it.id })
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun externalSearchError_recoversOnNextSuccessfulQuery() = vmTest {
+        val deps = TestContainer()
+        var attempt = 0
+        deps.geocodingFactory = {
+            attempt++
+            FakeGeocodingDataSource(
+                results = listOf(testCity("geo:3", "Londra")),
+                failure = if (attempt == 1) WeatherException(WeatherError.Network) else null
+            )
+        }
+        val vm = deps.citiesViewModel()
+        try {
+            advanceUntilIdle()
+            vm.onSearchQueryChange("londra")
+            advanceUntilIdle()
+            assertEquals("Ek şehir araması şu an yanıt vermiyor.", vm.search.value.externalError)
+            assertTrue(vm.search.value.externalResults.isEmpty())
+
+            vm.onSearchQueryChange("lond")
+            advanceUntilIdle()
+            assertNull(vm.search.value.externalError)
+            assertFalse(vm.search.value.externalLoading)
+            assertEquals(listOf("geo:3"), vm.search.value.externalResults.map { it.id })
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun removeLastCity_clearsSelectionAndCache() = vmTest {
+        val cityA = testCity("a", "A")
+        val deps = TestContainer(cities = FakeCityRepository(listOf(cityA), cityA.id))
+        deps.cacheStore.entries["a"] = testCached(temperatureC = 10.0)
+        val vm = deps.citiesViewModel()
+        try {
+            advanceUntilIdle()
+            vm.removeCity(cityA)
+            advanceUntilIdle()
+            assertTrue(deps.cities.citiesState.value.isEmpty())
+            assertNull(vm.selectedCityId.value)
+            assertNull(deps.cities.selectedState.value)
+            assertEquals("a", deps.cacheStore.removed.single())
+            assertEquals("A kaldırıldı.", vm.message.value)
+            vm.consumeMessage()
+            assertNull(vm.message.value)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
 }

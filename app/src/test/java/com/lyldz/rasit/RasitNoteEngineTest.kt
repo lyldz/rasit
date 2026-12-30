@@ -11,6 +11,7 @@ import com.lyldz.rasit.data.model.WindUnit
 import com.lyldz.rasit.ui.RasitNoteEngine
 import com.lyldz.rasit.ui.RasitNoteKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -56,7 +57,8 @@ class RasitNoteEngineTest {
         dewPoint: Double? = 5.0,
         gust: Double? = 10.0,
         precip: Double = 0.0,
-        code: Int = 3
+        code: Int = 3,
+        isDay: Boolean = true
     ) = CurrentWeather(
         time = time,
         temperatureC = temp,
@@ -69,7 +71,7 @@ class RasitNoteEngineTest {
         windSpeedKmh = 5.0,
         windGustsKmh = gust,
         windDirectionDeg = 180,
-        isDay = true,
+        isDay = isDay,
         dewPointC = dewPoint
     )
 
@@ -179,6 +181,69 @@ class RasitNoteEngineTest {
         assertTrue(note.text.contains("25°"))
     }
 
+    @Test
+    fun frost_derivesDewPointFromHumidityWhenExplicitDewPointMissing() {
+        // 1 °C ve %70 nemde çiy noktası 0 °C altındadır; açık çiy noktası olmasa da don riski tetiklenir.
+        val derived = forecast(
+            current = current(temp = 1.0, apparent = 5.0, humidity = 70, dewPoint = null)
+        )
+        val note = RasitNoteEngine.evaluate(derived, Settings(), now)
+        assertNotNull(note)
+        assertEquals(RasitNoteKind.FROST, note!!.kind)
+        assertTrue(note.text.contains("1°"))
+
+        // Geçersiz nemde çiy noktası türetilemez ve diğer ölçütler sağlanmadığı için not üretilmez.
+        val invalidHumidity = forecast(
+            current = current(temp = 1.0, apparent = 5.0, humidity = 101, dewPoint = null)
+        )
+        assertNull(RasitNoteEngine.evaluate(invalidHumidity, Settings(), now))
+    }
+
+    @Test
+    fun frost_dailyMinimumBoundaryTriggersAtZeroAndBelowOnly() {
+        val zero = forecast(daily = listOf(day(min = 0.0, max = 12.0)))
+        val zeroNote = RasitNoteEngine.evaluate(zero, Settings(), now)
+        assertNotNull(zeroNote)
+        assertEquals(RasitNoteKind.FROST, zeroNote!!.kind)
+        assertTrue(zeroNote.text.contains("0°"))
+
+        assertNull(
+            RasitNoteEngine.evaluate(
+                forecast(daily = listOf(day(min = 0.1, max = 12.0))),
+                Settings(),
+                now
+            )
+        )
+        assertEquals(
+            RasitNoteKind.FROST,
+            RasitNoteEngine.evaluate(
+                forecast(daily = listOf(day(min = -0.1, max = 12.0))),
+                Settings(),
+                now
+            )!!.kind
+        )
+    }
+
+    @Test
+    fun nightConditions_doNotSuppressFrostWindOrRainTriggers() {
+        val f = forecast(
+            current = current(
+                temp = -1.0,
+                apparent = -4.0,
+                humidity = 90,
+                dewPoint = -2.0,
+                gust = 60.0,
+                isDay = false
+            ),
+            minutely = listOf(Minutely15Point(iso(45), 1.0, 90, 61))
+        )
+        val notes = RasitNoteEngine.evaluateAll(f, Settings(rainThresholdPercent = 50), now)
+        assertEquals(
+            listOf(RasitNoteKind.FROST, RasitNoteKind.WIND_GUST, RasitNoteKind.RAIN),
+            notes.map { it.kind }
+        )
+    }
+
     // ------------------------------------------------------------------ Sıcaklık farkı
 
     @Test
@@ -246,6 +311,48 @@ class RasitNoteEngineTest {
         assertNull(RasitNoteEngine.evaluate(outside, Settings(), now))
     }
 
+    @Test
+    fun windGust_currentAtThresholdAndTwelveHourLookaheadBoundary() {
+        val currentAtThreshold = forecast(
+            current = current(gust = 55.0),
+            hours = listOf(hour(iso(60), gust = 10.0))
+        )
+        val currentNote = RasitNoteEngine.evaluate(currentAtThreshold, Settings(), now)
+        assertNotNull(currentNote)
+        assertEquals(RasitNoteKind.WIND_GUST, currentNote!!.kind)
+        assertTrue(currentNote.text.contains("55 km/sa"))
+        assertTrue(currentNote.text.contains("08:30"))
+
+        // 12 saatlik pencere 08:00..19:00 arasındaki ilk 12 saatlik noktayı kapsar.
+        val withinWindow = forecast(
+            current = current(gust = null),
+            hours = (0..12).map { index ->
+                hour(iso(index * 60L), gust = if (index == 11) 55.0 else 10.0)
+            }
+        )
+        val withinNote = RasitNoteEngine.evaluate(withinWindow, Settings(), now)
+        assertNotNull(withinNote)
+        assertEquals(RasitNoteKind.WIND_GUST, withinNote!!.kind)
+        assertTrue(withinNote.text.contains("19:00"))
+
+        val outsideWindow = forecast(
+            current = current(gust = null),
+            hours = (0..12).map { index ->
+                hour(iso(index * 60L), gust = if (index == 12) 80.0 else 10.0)
+            }
+        )
+        assertNull(RasitNoteEngine.evaluate(outsideWindow, Settings(), now))
+
+        val invalidGusts = forecast(
+            current = current(gust = Double.NaN),
+            hours = listOf(
+                hour(iso(0), gust = -60.0),
+                hour(iso(60), gust = Double.POSITIVE_INFINITY)
+            )
+        )
+        assertNull(RasitNoteEngine.evaluate(invalidGusts, Settings(), now))
+    }
+
     // ------------------------------------------------------------------ Yağış
 
     @Test
@@ -279,6 +386,50 @@ class RasitNoteEngineTest {
             minutely = listOf(Minutely15Point(iso(45), 5.0, 40, 61))
         )
         assertNull(RasitNoteEngine.evaluate(belowThreshold, Settings(rainThresholdPercent = 50), now))
+    }
+
+    @Test
+    fun rain_exactThresholdEvidenceWithoutProbabilityAndEmptyMinutelyFallback() {
+        val atThreshold = forecast(
+            minutely = listOf(Minutely15Point(iso(45), 0.2, 50, 61))
+        )
+        val atThresholdNote = RasitNoteEngine.evaluate(atThreshold, Settings(rainThresholdPercent = 50), now)
+        assertNotNull(atThresholdNote)
+        assertEquals(RasitNoteKind.RAIN, atThresholdNote!!.kind)
+        assertTrue(atThresholdNote.text.contains("%50"))
+
+        val justBelow = forecast(
+            minutely = listOf(Minutely15Point(iso(45), 0.2, 49, 61))
+        )
+        assertNull(RasitNoteEngine.evaluate(justBelow, Settings(rainThresholdPercent = 50), now))
+
+        // Olasılık yokken ölçülebilir yağış miktarı veya yağış kodu kanıt sayılır.
+        val amountOnly = forecast(
+            hours = listOf(hour(iso(60), prob = null)),
+            minutely = listOf(Minutely15Point(iso(45), 0.5, null, null))
+        )
+        val amountNote = RasitNoteEngine.evaluate(amountOnly, Settings(), now)!!
+        assertEquals(RasitNoteKind.RAIN, amountNote.kind)
+        assertTrue(amountNote.text.contains("08:45"))
+        assertTrue(amountNote.text.contains("0,5 mm"))
+        assertFalse(amountNote.text.contains("%"))
+
+        val codeOnly = forecast(
+            hours = listOf(hour(iso(60), prob = null)),
+            minutely = listOf(Minutely15Point(iso(45), 0.0, null, 61))
+        )
+        val codeNote = RasitNoteEngine.evaluate(codeOnly, Settings(), now)!!
+        assertEquals(RasitNoteKind.RAIN, codeNote.kind)
+        assertTrue(codeNote.text.contains("Yaklaşan yağış"))
+
+        // Boş minutely listesi saatlik yedeğe düşer.
+        val emptyMinutely = forecast(
+            hours = listOf(hour(iso(60), prob = 70, mm = 0.6, code = 61)),
+            minutely = emptyList()
+        )
+        val fallbackNote = RasitNoteEngine.evaluate(emptyMinutely, Settings(), now)!!
+        assertEquals(RasitNoteKind.RAIN, fallbackNote.kind)
+        assertTrue(fallbackNote.text.contains("%70"))
     }
 
     // ------------------------------------------------------------------ Öncelik ve gizleme
@@ -365,5 +516,16 @@ class RasitNoteEngineTest {
         )
         assertNull(RasitNoteEngine.evaluate(empty, Settings(), now))
         assertTrue(RasitNoteEngine.evaluateAll(empty, Settings(), now).isEmpty())
+    }
+
+    @Test
+    fun tempSwing_equalMinAndMaxDoesNotTrigger() {
+        assertNull(
+            RasitNoteEngine.evaluate(
+                forecast(daily = listOf(day(min = 10.0, max = 10.0))),
+                Settings(),
+                now
+            )
+        )
     }
 }

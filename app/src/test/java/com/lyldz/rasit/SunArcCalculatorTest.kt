@@ -317,4 +317,127 @@ class SunArcCalculatorTest {
         assertEquals(572L, state.daylightMinutes)
         assertEquals("9 sa 32 dk", SunArcCalculator.formatDuration(state.daylightMinutes))
     }
+
+    @Test
+    fun offsetBoundaries_acceptPlusMinus18HoursAndRejectBeyond() {
+        val local = LocalDateTime.of(2026, 12, 29, 12, 0)
+        for (offset in listOf(18 * 3600, -18 * 3600)) {
+            val state = SunArcCalculator.compute(
+                epochMillis(local, offset),
+                offset,
+                listOf(day("2026-12-29"))
+            )
+            assertNotNull(state)
+            state!!
+            assertEquals(SunPhase.DAY, state.phase)
+            assertEquals("08:00", state.sunriseClock)
+            assertEquals("17:30", state.sunsetClock)
+        }
+        assertNull(
+            SunArcCalculator.compute(
+                epochMillis(local, 0),
+                18 * 3600 + 1,
+                listOf(day("2026-12-29"))
+            )
+        )
+        assertNull(
+            SunArcCalculator.compute(
+                epochMillis(local, 0),
+                -18 * 3600 - 1,
+                listOf(day("2026-12-29"))
+            )
+        )
+    }
+
+    @Test
+    fun localDateTimeOverload_coversNightDayAndAfterSunset() {
+        val beforeSunrise = SunArcCalculator.compute(
+            LocalDateTime.of(2026, 12, 29, 7, 0),
+            twoDays
+        )!!
+        assertEquals(SunPhase.BEFORE_SUNRISE, beforeSunrise.phase)
+        assertEquals(60L, beforeSunrise.remainingMinutes)
+        assertEquals(0f, beforeSunrise.progress, 0f)
+
+        val midday = SunArcCalculator.compute(
+            LocalDateTime.of(2026, 12, 29, 12, 45),
+            twoDays
+        )!!
+        assertEquals(SunPhase.DAY, midday.phase)
+        assertEquals(285L, midday.remainingMinutes)
+        assertEquals(0.5f, midday.progress, 0.0005f)
+
+        val afterSunset = SunArcCalculator.compute(
+            LocalDateTime.of(2026, 12, 29, 21, 0),
+            twoDays
+        )!!
+        assertEquals(SunPhase.AFTER_SUNSET, afterSunset.phase)
+        assertEquals(670L, afterSunset.remainingMinutes)
+        assertEquals(1f, afterSunset.progress, 0f)
+
+        assertNull(SunArcCalculator.compute(LocalDateTime.of(2026, 12, 29, 12, 0), emptyList()))
+    }
+
+    @Test
+    fun sunriseAndSunsetWithSeconds_truncateToMinutesAndRejectZeroMinuteDaylight() {
+        val withSeconds = listOf(
+            day(
+                "2026-12-29",
+                sunrise = "2026-12-29T08:00:30",
+                sunset = "2026-12-29T17:30:45"
+            )
+        )
+        val before = SunArcCalculator.compute(
+            LocalDateTime.of(2026, 12, 29, 7, 59, 30),
+            withSeconds
+        )!!
+        assertEquals(SunPhase.BEFORE_SUNRISE, before.phase)
+        assertEquals(1L, before.remainingMinutes)
+        assertEquals("08:00", before.sunriseClock)
+        assertEquals("17:30", before.sunsetClock)
+        assertEquals(570L, before.daylightMinutes)
+
+        val atSunrise = SunArcCalculator.compute(
+            LocalDateTime.of(2026, 12, 29, 8, 0, 30),
+            withSeconds
+        )!!
+        assertEquals(SunPhase.DAY, atSunrise.phase)
+        assertEquals(0f, atSunrise.progress, 0f)
+        assertEquals(570L, atSunrise.remainingMinutes)
+
+        val justBeforeSunset = SunArcCalculator.compute(
+            LocalDateTime.of(2026, 12, 29, 17, 29, 59),
+            listOf(day("2026-12-29", sunrise = "2026-12-29T08:00", sunset = "2026-12-29T17:30"))
+        )!!
+        assertEquals(SunPhase.DAY, justBeforeSunset.phase)
+        assertEquals(0L, justBeforeSunset.remainingMinutes)
+        assertTrue(justBeforeSunset.progress in 0f..1f)
+
+        val subMinuteDaylight = listOf(
+            day("2026-12-29", sunrise = "2026-12-29T08:00:00", sunset = "2026-12-29T08:00:45")
+        )
+        assertNull(
+            SunArcCalculator.compute(
+                LocalDateTime.of(2026, 12, 29, 8, 0, 20),
+                subMinuteDaylight
+            )
+        )
+        assertNull(
+            SunArcCalculator.compute(
+                LocalDateTime.of(2026, 12, 29, 12, 0),
+                listOf(day("2026-12-29", sunrise = "2026-12-29T08:00", sunset = "2026-12-29T08:00"))
+            )
+        )
+    }
+
+    @Test
+    fun beforeSunriseNearSunrise_remainingMinutesRoundsDownToZero() {
+        val state = SunArcCalculator.compute(
+            LocalDateTime.of(2026, 12, 29, 7, 59, 30),
+            listOf(day("2026-12-29", sunrise = "2026-12-29T08:00", sunset = "2026-12-29T17:30"))
+        )!!
+        assertEquals(SunPhase.BEFORE_SUNRISE, state.phase)
+        assertEquals(0L, state.remainingMinutes)
+        assertEquals(0f, state.progress, 0f)
+    }
 }

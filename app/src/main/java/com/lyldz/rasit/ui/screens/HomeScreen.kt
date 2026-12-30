@@ -128,7 +128,8 @@ fun HomeScreen(
     onOpenCities: () -> Unit,
     onOpenSettings: () -> Unit,
     initialized: Boolean = true,
-    wideContent: Boolean = false
+    wideContent: Boolean = false,
+    nowMillis: Long = System.currentTimeMillis()
 ) {
     val palette = LocalRasitPalette.current
     var showCitySheet by remember { mutableStateOf(false) }
@@ -236,6 +237,7 @@ fun HomeScreen(
                         state = state,
                         settings = settings,
                         wide = wideContent,
+                        nowMillis = nowMillis,
                         onRetry = onRefresh,
                         onOpenSettings = onOpenSettings,
                         onMetricClick = { kind -> detailTarget = MetricDetailTarget.Metric(kind) },
@@ -378,6 +380,7 @@ private fun HomeContent(
     state: HomeState,
     settings: Settings,
     wide: Boolean,
+    nowMillis: Long,
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
     onMetricClick: (MetricKind) -> Unit,
@@ -400,7 +403,7 @@ private fun HomeContent(
                         InlineErrorBanner(error = state.error, onRetry = onRetry, onOpenSettings = onOpenSettings)
                     }
                 }
-                item(key = "hero") { HeroWithNote(forecast, cached, settings) }
+                item(key = "hero") { HeroWithNote(forecast, cached, settings, nowMillis) }
                 item(key = "hourly") { HourlySection(forecast, settings) }
                 item(key = "daily") { DailySection(forecast, settings, onDayClick) }
             }
@@ -410,10 +413,10 @@ private fun HomeContent(
                 verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
                 item(key = "metrics") { MetricsGrid(forecast, settings, onMetricClick) }
-                item(key = "sun") { SunArc(forecast) }
+                item(key = "sun") { SunArc(forecast, nowEpochMillis = nowMillis) }
                 item(key = "air") { AirQualitySection(cached) }
                 item(key = "footer") {
-                    AttributionFooter(settings, cached.fetchedAt, forecast.utcOffsetSeconds)
+                    AttributionFooter(settings, cached.fetchedAt, forecast.utcOffsetSeconds, nowMillis)
                 }
             }
         }
@@ -428,26 +431,31 @@ private fun HomeContent(
                     InlineErrorBanner(error = state.error, onRetry = onRetry, onOpenSettings = onOpenSettings)
                 }
             }
-            item(key = "hero") { HeroWithNote(forecast, cached, settings) }
+            item(key = "hero") { HeroWithNote(forecast, cached, settings, nowMillis) }
             item(key = "metrics") { MetricsGrid(forecast, settings, onMetricClick) }
-            item(key = "sun") { SunArc(forecast) }
+            item(key = "sun") { SunArc(forecast, nowEpochMillis = nowMillis) }
             item(key = "hourly") { HourlySection(forecast, settings) }
             item(key = "daily") { DailySection(forecast, settings, onDayClick) }
             item(key = "air") { AirQualitySection(cached) }
             item(key = "footer") {
-                AttributionFooter(settings, cached.fetchedAt, forecast.utcOffsetSeconds)
+                AttributionFooter(settings, cached.fetchedAt, forecast.utcOffsetSeconds, nowMillis)
             }
         }
     }
 }
 
 @Composable
-private fun HeroWithNote(forecast: Forecast, cached: CachedWeather, settings: Settings) {
+private fun HeroWithNote(
+    forecast: Forecast,
+    cached: CachedWeather,
+    settings: Settings,
+    nowMillis: Long
+) {
     val note = remember(forecast, settings, cached.fetchedAt) {
         RasitNoteEngine.evaluate(forecast, settings, cached.fetchedAt)
     }
     Column {
-        CurrentHero(forecast, cached, settings)
+        CurrentHero(forecast, cached, settings, nowMillis)
         if (note != null) {
             Spacer(Modifier.height(10.dp))
             RasitNoteLine(note)
@@ -487,12 +495,17 @@ private fun RasitNoteLine(note: RasitNote) {
 }
 
 @Composable
-private fun CurrentHero(forecast: Forecast, cached: CachedWeather, settings: Settings) {
+private fun CurrentHero(
+    forecast: Forecast,
+    cached: CachedWeather,
+    settings: Settings,
+    nowMillis: Long
+) {
     val palette = LocalRasitPalette.current
     val reduced = LocalReducedMotion.current
     val current = forecast.current
     val today = ForecastSelector.today(forecast)
-    val stale = CacheFreshness.isStale(cached.fetchedAt, System.currentTimeMillis())
+    val stale = CacheFreshness.isStale(cached.fetchedAt, nowMillis)
     val fetchedLabel = TimeFormat.formatLocalClock(cached.fetchedAt, forecast.utcOffsetSeconds)
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1463,9 +1476,13 @@ private fun PollutantColumn(label: String, value: Double?, modifier: Modifier = 
 }
 
 @Composable
-private fun AttributionFooter(settings: Settings, fetchedAt: Long, utcOffsetSeconds: Int) {
+private fun AttributionFooter(
+    settings: Settings,
+    fetchedAt: Long,
+    utcOffsetSeconds: Int,
+    now: Long
+) {
     val palette = LocalRasitPalette.current
-    val now = System.currentTimeMillis()
     val transparency = ForecastTransparency.footerLine(settings, fetchedAt, utcOffsetSeconds, now)
     val transparencyDescription =
         ForecastTransparency.footerDescription(settings, fetchedAt, utcOffsetSeconds, now)
