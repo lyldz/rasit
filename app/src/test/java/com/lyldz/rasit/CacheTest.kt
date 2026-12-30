@@ -52,7 +52,8 @@ class CacheTest {
                 humidityPercent = 86,
                 windSpeedKmh = 8.2,
                 windGustsKmh = 16.2,
-                isDay = true
+                isDay = true,
+                pressureHpa = 1016.4
             )
         ),
         daily = listOf(
@@ -139,12 +140,100 @@ class CacheTest {
         assertEquals(777L, decoded.fetchedAt)
         assertEquals(cached.forecast.current.temperatureC, decoded.forecast.current.temperatureC, 0.001)
         assertEquals(1, decoded.forecast.hourly.size)
+        assertEquals(1016.4, decoded.forecast.hourly[0].pressureHpa!!, 0.001)
         assertEquals(1, decoded.forecast.daily.size)
 
         assertNull(WeatherCacheCodec.decode(null))
         assertNull(WeatherCacheCodec.decode(""))
         assertNull(WeatherCacheCodec.decode("bozuk json"))
         assertNull(WeatherCacheCodec.decode("""{"fetchedAt":1}"""))
+    }
+
+    @Test
+    fun cacheCodec_handlesLegacyMissingPressureAndSanitizesInvalidPressure() {
+        // Eski önbellek: saatlik satırlarda pressureHpa anahtarı yok -> null ("veri yok"),
+        // saat satırı ve diğer alanlar korunur.
+        val oldRaw = """
+            {"v":1,"fetchedAt":100,"forecast":{
+              "timezone":"Europe/Istanbul","utcOffsetSeconds":10800,"fetchedAt":100,
+              "latitude":41.0,"longitude":29.0,
+              "current":{"time":"2026-12-29T08:30","temperatureC":7,"apparentTemperatureC":6,
+                "precipitationMm":0,"weatherCode":3,"windSpeedKmh":0,"isDay":true},
+              "hourly":[
+                {"time":"2026-12-29T05:00","temperatureC":6.0,"precipitationProbability":40,
+                 "precipitationMm":0.1,"weatherCode":61,"isDay":true},
+                {"time":"2026-12-29T08:00","temperatureC":7.0,"precipitationProbability":50,
+                 "precipitationMm":0.2,"weatherCode":61,"isDay":true}
+              ],
+              "daily":[]}}
+        """.trimIndent()
+        val oldDecoded = WeatherCacheCodec.decode(oldRaw)
+        assertNotNull(oldDecoded)
+        val oldHourly = oldDecoded!!.forecast.hourly
+        assertEquals(2, oldHourly.size)
+        assertEquals("2026-12-29T05:00", oldHourly[0].time)
+        assertEquals("2026-12-29T08:00", oldHourly[1].time)
+        assertNull(oldHourly[0].pressureHpa)
+        assertNull(oldHourly[1].pressureHpa)
+        assertEquals(7.0, oldHourly[1].temperatureC!!, 0.001)
+
+        // Bozuk/eksik/sonlu olmayan basınç değerleri null'a indirgenir; saat satırı korunur.
+        val corruptRaw = """
+            {"v":1,"fetchedAt":100,"forecast":{
+              "timezone":"Europe/Istanbul","utcOffsetSeconds":10800,"fetchedAt":100,
+              "latitude":41.0,"longitude":29.0,
+              "current":{"time":"2026-12-29T08:30","temperatureC":7,"apparentTemperatureC":6,
+                "precipitationMm":0,"weatherCode":3,"windSpeedKmh":0,"isDay":true,
+                "pressureHpa":1e999},
+              "hourly":[
+                {"time":"2026-12-29T05:00","temperatureC":6.0,"pressureHpa":1014.5,"isDay":true},
+                {"time":"2026-12-29T06:00","temperatureC":6.5,"pressureHpa":null,"isDay":true},
+                {"time":"2026-12-29T07:00","temperatureC":6.8,"pressureHpa":1e999,"isDay":true},
+                {"time":"2026-12-29T08:00","temperatureC":7.0,"pressureHpa":"1015.0","isDay":true}
+              ],
+              "daily":[]}}
+        """.trimIndent()
+        val corruptDecoded = WeatherCacheCodec.decode(corruptRaw)
+        assertNotNull(corruptDecoded)
+        val corruptForecast = corruptDecoded!!.forecast
+        assertNull(corruptForecast.current.pressureHpa)
+        assertEquals(4, corruptForecast.hourly.size)
+        assertEquals(1014.5, corruptForecast.hourly[0].pressureHpa!!, 0.001)
+        assertNull(corruptForecast.hourly[1].pressureHpa)
+        assertNull(corruptForecast.hourly[2].pressureHpa)
+        assertNull(corruptForecast.hourly[3].pressureHpa)
+        assertEquals(6.8, corruptForecast.hourly[2].temperatureC!!, 0.001)
+        assertEquals(7.0, corruptForecast.hourly[3].temperatureC!!, 0.001)
+
+        // Sonlu olmayan basınç değeri kodlanamaz (diğer alanlarla aynı sözleşme).
+        val nonFiniteHourly = sampleForecast(1L).copy(
+            hourly = listOf(
+                HourlyPoint(
+                    time = "2026-12-29T08:00",
+                    temperatureC = 6.5,
+                    precipitationProbability = 45,
+                    precipitationMm = 0.1,
+                    weatherCode = 61,
+                    uvIndex = 0.4,
+                    humidityPercent = 86,
+                    windSpeedKmh = 8.2,
+                    windGustsKmh = 16.2,
+                    isDay = true,
+                    pressureHpa = Double.NaN
+                )
+            )
+        )
+        val nonFinite = CachedWeather(
+            forecast = nonFiniteHourly,
+            airQuality = null,
+            fetchedAt = 1L
+        )
+        try {
+            WeatherCacheCodec.encode(nonFinite)
+            org.junit.Assert.fail("Sonlu olmayan saatlik basınç değeri kodlanmamalıydı")
+        } catch (_: IllegalArgumentException) {
+            // beklenen
+        }
     }
 
     @Test

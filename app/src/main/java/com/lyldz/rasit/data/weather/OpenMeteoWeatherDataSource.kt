@@ -71,6 +71,9 @@ class OpenMeteoWeatherDataSource(
             if (includeMinutely15) append("&minutely_15=").append(MINUTELY_15_FIELDS)
             append("&timezone=auto")
             append("&forecast_days=10")
+            // 3 saatlik basınç eğilimi günün ilk saatlerinde de hesaplanabilsin diye
+            // önceki 3 saatlik dilim istenir (Open-Meteo standart `past_hours` parametresi).
+            append("&past_hours=").append(PAST_HOURS)
             append("&wind_speed_unit=kmh")
             append("&models=").append(model)
         }
@@ -97,6 +100,9 @@ class OpenMeteoWeatherDataSource(
     }
 
     companion object {
+        /** Basınç eğilimi penceresi (3 saat) kadar geçmiş saat istenir. */
+        const val PAST_HOURS = 3
+
         const val CURRENT_FIELDS =
             "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation," +
                 "weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_gusts_10m," +
@@ -104,7 +110,8 @@ class OpenMeteoWeatherDataSource(
 
         const val HOURLY_FIELDS =
             "temperature_2m,precipitation_probability,precipitation,weather_code," +
-                "uv_index,relative_humidity_2m,wind_speed_10m,wind_gusts_10m,is_day"
+                "uv_index,relative_humidity_2m,wind_speed_10m,wind_gusts_10m,is_day," +
+                "pressure_msl"
 
         const val DAILY_FIELDS =
             "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum," +

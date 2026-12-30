@@ -81,6 +81,7 @@ object WeatherCacheCodec {
                     putFinite("windSpeedKmh", h.windSpeedKmh)
                     putFinite("windGustsKmh", h.windGustsKmh)
                     put("isDay", h.isDay)
+                    putFinite("pressureHpa", h.pressureHpa)
                 })
             }
         })
@@ -149,7 +150,8 @@ object WeatherCacheCodec {
                         humidityPercent = h.intv("humidityPercent"),
                         windSpeedKmh = h.dbl("windSpeedKmh"),
                         windGustsKmh = h.dbl("windGustsKmh"),
-                        isDay = h.optStrictBooleanOrNull("isDay") ?: true
+                        isDay = h.optStrictBooleanOrNull("isDay") ?: true,
+                        pressureHpa = h.dbl("pressureHpa")
                     )
                 )
             }

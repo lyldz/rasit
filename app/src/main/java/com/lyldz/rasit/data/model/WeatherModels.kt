@@ -127,7 +127,13 @@ data class HourlyPoint(
     val humidityPercent: Int?,
     val windSpeedKmh: Double?,
     val windGustsKmh: Double?,
-    val isDay: Boolean
+    val isDay: Boolean,
+    /**
+     * Deniz seviyesine indirgenmiş saatlik basınç (hPa). Eski önbelleklerde veya
+     * model bu alanı sağlamadığında `null` ("veri yok") olur; diğer saatlik
+     * alanların indeksini kaydırmamak için saat satırı yine korunur.
+     */
+    val pressureHpa: Double? = null
 )
 
 data class DailyPoint(

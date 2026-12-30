@@ -53,6 +53,11 @@ class UnitsAndSettingsTest {
         assertEquals("—", Units.formatNumber(Double.NaN, 1))
         assertEquals("12,5", Units.formatNumber(12.5, 1))
         assertEquals("%70", Units.formatPercentage(70))
+        assertEquals("9 sa 15 dk", Units.formatDayLength(555))
+        assertEquals("2 sa", Units.formatDayLength(120))
+        assertEquals("45 dk", Units.formatDayLength(45))
+        assertEquals("—", Units.formatDayLength(0))
+        assertEquals("—", Units.formatDayLength(null))
     }
 
     @Test
