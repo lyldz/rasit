@@ -218,7 +218,9 @@ object WeatherInsights {
         val humidity = humidityPercent?.takeIf { it in 1..100 } ?: return null
         val a = 17.62
         val b = 243.12
-        val gamma = ln(humidity / 100.0) + a * temperatureC / (b + temperatureC)
+        val denomTemp = b + temperatureC
+        if (denomTemp <= 0.0) return null
+        val gamma = ln(humidity / 100.0) + a * temperatureC / denomTemp
         val denominator = a - gamma
         if (!gamma.isFinite() || !denominator.isFinite() || denominator == 0.0) return null
         val dewPoint = b * gamma / denominator

@@ -278,6 +278,13 @@ class MetricInsightsTest {
         assertNull(WeatherInsights.dewPointFromHumidity(20.0, null))
         assertNull(WeatherInsights.dewPointFromHumidity(20.0, 0))
         assertNull(WeatherInsights.dewPointFromHumidity(20.0, 101))
+        // Magnus paydası sıfır veya negatif olduğunda bölme yapılmadan veri yok döner.
+        assertNull(WeatherInsights.dewPointFromHumidity(-243.12, 50))
+        assertNull(WeatherInsights.dewPointFromHumidity(-243.13, 50))
+        assertNull(WeatherInsights.dewPointFromHumidity(-300.0, 80))
+        val veryCold = WeatherInsights.dewPointFromHumidity(-100.0, 50)
+        assertNotNull(veryCold)
+        assertTrue(veryCold!!.isFinite() && veryCold < 0.0)
     }
 
     // ---- Yerel gün dilimleme (DailyRow) ----
