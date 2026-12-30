@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -68,6 +69,9 @@ import com.lyldz.rasit.data.model.SavedCity
 import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.weather.ForecastSelector
 import com.lyldz.rasit.ui.HomeState
+import com.lyldz.rasit.ui.RasitNote
+import com.lyldz.rasit.ui.RasitNoteEngine
+import com.lyldz.rasit.ui.RasitNoteKind
 import com.lyldz.rasit.ui.components.EmptyState
 import com.lyldz.rasit.ui.components.ErrorState
 import com.lyldz.rasit.ui.components.Hairline
@@ -78,6 +82,7 @@ import com.lyldz.rasit.ui.components.LineIconKind
 import com.lyldz.rasit.ui.components.LoadingState
 import com.lyldz.rasit.ui.components.PrimaryButton
 import com.lyldz.rasit.ui.components.SectionTitle
+import com.lyldz.rasit.ui.components.SunArc
 import com.lyldz.rasit.ui.components.WeatherGlyph
 import com.lyldz.rasit.ui.theme.LocalRasitPalette
 import com.lyldz.rasit.ui.theme.LocalReducedMotion
@@ -354,7 +359,7 @@ private fun HomeContent(
                         InlineErrorBanner(error = state.error, onRetry = onRetry, onOpenSettings = onOpenSettings)
                     }
                 }
-                item(key = "hero") { CurrentHero(forecast, cached, settings) }
+                item(key = "hero") { HeroWithNote(forecast, cached, settings) }
                 item(key = "hourly") { HourlySection(forecast, settings) }
                 item(key = "daily") { DailySection(forecast, settings) }
             }
@@ -364,6 +369,7 @@ private fun HomeContent(
                 verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
                 item(key = "metrics") { MetricsGrid(forecast, settings) }
+                item(key = "sun") { SunArc(forecast) }
                 item(key = "air") { AirQualitySection(cached) }
                 item(key = "footer") { AttributionFooter() }
             }
@@ -379,13 +385,59 @@ private fun HomeContent(
                     InlineErrorBanner(error = state.error, onRetry = onRetry, onOpenSettings = onOpenSettings)
                 }
             }
-            item(key = "hero") { CurrentHero(forecast, cached, settings) }
+            item(key = "hero") { HeroWithNote(forecast, cached, settings) }
             item(key = "metrics") { MetricsGrid(forecast, settings) }
+            item(key = "sun") { SunArc(forecast) }
             item(key = "hourly") { HourlySection(forecast, settings) }
             item(key = "daily") { DailySection(forecast, settings) }
             item(key = "air") { AirQualitySection(cached) }
             item(key = "footer") { AttributionFooter() }
         }
+    }
+}
+
+@Composable
+private fun HeroWithNote(forecast: Forecast, cached: CachedWeather, settings: Settings) {
+    val note = remember(forecast, settings, cached.fetchedAt) {
+        RasitNoteEngine.evaluate(forecast, settings, cached.fetchedAt)
+    }
+    Column {
+        CurrentHero(forecast, cached, settings)
+        if (note != null) {
+            Spacer(Modifier.height(10.dp))
+            RasitNoteLine(note)
+        }
+    }
+}
+
+@Composable
+private fun RasitNoteLine(note: RasitNote) {
+    val palette = LocalRasitPalette.current
+    val accent = when (note.kind) {
+        RasitNoteKind.FROST, RasitNoteKind.WIND_GUST -> palette.warn
+        RasitNoteKind.RAIN, RasitNoteKind.TEMP_SWING -> palette.accent
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) { contentDescription = "Rasıt Notu: ${note.text}" },
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(accent)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = note.text,
+            style = MaterialTheme.typography.bodyMedium.tnum(),
+            color = palette.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
@@ -493,16 +545,6 @@ private fun MetricsGrid(forecast: Forecast, settings: Settings) {
                 append(Units.uvCategory(hour?.uvIndex))
                 today?.uvIndexMax?.let { append(" · Maks ${Units.formatUv(it)}") }
             }
-        ),
-        MetricCellData(
-            label = "Gün doğumu",
-            value = TimeFormat.formatClock(today?.sunrise),
-            sub = ""
-        ),
-        MetricCellData(
-            label = "Gün batımı",
-            value = TimeFormat.formatClock(today?.sunset),
-            sub = ""
         )
     )
     val shape = RoundedCornerShape(12.dp)
