@@ -63,6 +63,7 @@ import com.lyldz.rasit.radar.RadarContextPolicy
 import com.lyldz.rasit.radar.RadarError
 import com.lyldz.rasit.radar.RadarErrorUi
 import com.lyldz.rasit.radar.RadarLegend
+import com.lyldz.rasit.radar.RadarMemoryPolicy
 import com.lyldz.rasit.radar.RadarOverlay
 import com.lyldz.rasit.radar.RadarPlaybackPolicy
 import com.lyldz.rasit.radar.RadarSourceIds
@@ -716,7 +717,7 @@ private fun RadarMap(
             }
 
             override fun onTrimMemory(level: Int) {
-                if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) forwardLowMemory()
+                if (RadarMemoryPolicy.shouldForwardLowMemory(level)) forwardLowMemory()
             }
 
             override fun onLowMemory() = forwardLowMemory()
