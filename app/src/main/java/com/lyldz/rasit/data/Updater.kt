@@ -3,6 +3,7 @@ package com.lyldz.rasit.data
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import com.lyldz.rasit.util.HttpCancellation
@@ -72,6 +73,9 @@ object Updater {
     private val TRUSTED_REDIRECT_HOSTS = TRUSTED_DOWNLOAD_HOSTS + API_HOSTS
     private const val MAX_APK_BYTES = 150L * 1024 * 1024
     private const val MAX_REDIRECTS = 4
+    private const val UNIVERSAL_APK_NAME = "app-universal-release.apk"
+    private const val LEGACY_APK_NAME = "app-release.apk"
+    private val ABI_APK_NAME = Regex("^app-([a-z0-9][a-z0-9_-]*)-release\\.apk$", RegexOption.IGNORE_CASE)
     internal const val UPDATE_DIR_NAME = "updates"
     internal const val STALE_UPDATE_MS = 24L * 60L * 60L * 1000L
     const val USER_AGENT = "rasit-android"
@@ -164,14 +168,40 @@ object Updater {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun selectApkAsset(assets: List<Pair<String, JSONObject>>): Pair<String, JSONObject>? {
+    private fun deviceSupportedAbis(): List<String> =
+        runCatching { Build.SUPPORTED_ABIS?.toList().orEmpty() }.getOrDefault(emptyList())
+
+    private fun abiFromApkName(name: String): String? =
+        ABI_APK_NAME.matchEntire(name)?.groupValues?.get(1)?.lowercase()
+
+    /**
+     * Release asset'lerinden cihaza en uygun APK'yı seçer:
+     * 1. [supportedAbis] öncelik sırasına göre `app-<abi>-release.apk`,
+     * 2. `app-universal-release.apk` (universal),
+     * 3. eski sürümlerdeki tekil `app-release.apk`,
+     * 4. adında `release` geçen ilk APK, 5. ilk APK.
+     */
+    internal fun selectApkAsset(
+        assets: List<Pair<String, JSONObject>>,
+        supportedAbis: List<String> = deviceSupportedAbis(),
+    ): Pair<String, JSONObject>? {
         val apks = assets.filter { it.first.endsWith(".apk", ignoreCase = true) }
-        return apks.firstOrNull { it.first.equals("app-release.apk", ignoreCase = true) }
+        if (apks.isEmpty()) return null
+        val abis = supportedAbis.asSequence()
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() && it != "universal" }
+        val abiMatch = abis.mapNotNull { abi ->
+            apks.firstOrNull { (name, _) -> abiFromApkName(name) == abi }
+        }.firstOrNull()
+        return abiMatch
+            ?: apks.firstOrNull { it.first.equals(UNIVERSAL_APK_NAME, ignoreCase = true) }
+            ?: apks.firstOrNull { abiFromApkName(it.first) == "universal" }
+            ?: apks.firstOrNull { it.first.equals(LEGACY_APK_NAME, ignoreCase = true) }
             ?: apks.firstOrNull { it.first.contains("release", ignoreCase = true) }
             ?: apks.firstOrNull()
     }
 
-    private fun parseReleaseObject(o: JSONObject): UpdateInfo? {
+    private fun parseReleaseObject(o: JSONObject, supportedAbis: List<String>): UpdateInfo? {
         if ((o.opt("draft") as? Boolean) == true) return null
         val tag = (o.opt("tag_name") as? String)?.takeIf { it.isNotBlank() } ?: return null
         val assets = o.optJSONArray("assets") ?: return null
@@ -185,7 +215,7 @@ object Updater {
             trusted.add(name to asset)
             urls[name] = url
         }
-        val (apkName, apkObject) = selectApkAsset(trusted) ?: return null
+        val (apkName, apkObject) = selectApkAsset(trusted, supportedAbis) ?: return null
         val shaName = "$apkName.sha256"
         val body = o.opt("body") as? String ?: ""
         val size = (apkObject.opt("size") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
@@ -200,12 +230,15 @@ object Updater {
     }
 
     /** `releases?per_page=10` yanıtını ayrıştırır; taslakları ve güvenilir APK'sı olmayanları atlar. */
-    internal fun parseReleases(json: String): List<UpdateInfo> = runCatching {
+    internal fun parseReleases(
+        json: String,
+        supportedAbis: List<String> = deviceSupportedAbis(),
+    ): List<UpdateInfo> = runCatching {
         val array = JSONArray(json)
         val result = ArrayList<UpdateInfo>(array.length())
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: continue
-            parseReleaseObject(item)?.let(result::add)
+            parseReleaseObject(item, supportedAbis)?.let(result::add)
         }
         result
     }.getOrDefault(emptyList())

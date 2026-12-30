@@ -38,6 +38,8 @@ class UpdaterTest {
 
     private val baseV011 = "https://github.com/lyldz/rasit/releases/download/v0.1.1/"
     private val baseV010 = "https://github.com/lyldz/rasit/releases/download/v0.1.0/"
+    private val baseV013 = "https://github.com/lyldz/rasit/releases/download/v0.1.3/"
+    private val baseV014 = "https://github.com/lyldz/rasit/releases/download/v0.1.4/"
 
     @Test
     fun versionComparison_isNumeric() {
@@ -160,6 +162,148 @@ class UpdaterTest {
         assertEquals("${baseV011}app-release.apk", selected.downloadUrl)
         assertNull(selected.sha256Url)
         assertEquals("Sürüm notu", selected.notes)
+    }
+
+    private fun splitReleaseJson(): String = """
+        [
+          {"tag_name":"v0.1.4","prerelease":false,"body":"- ABI split","assets":[
+            {"name":"Rasit-v0.1.4-debug.apk","browser_download_url":"${baseV014}Rasit-v0.1.4-debug.apk","size":999},
+            {"name":"app-armeabi-v7a-release.apk","browser_download_url":"${baseV014}app-armeabi-v7a-release.apk","size":111},
+            {"name":"app-universal-release.apk","browser_download_url":"${baseV014}app-universal-release.apk","size":333},
+            {"name":"app-arm64-v8a-release.apk","browser_download_url":"${baseV014}app-arm64-v8a-release.apk","size":222},
+            {"name":"app-armeabi-v7a-release.apk.sha256","browser_download_url":"${baseV014}app-armeabi-v7a-release.apk.sha256","size":3},
+            {"name":"app-universal-release.apk.sha256","browser_download_url":"${baseV014}app-universal-release.apk.sha256","size":5},
+            {"name":"app-arm64-v8a-release.apk.sha256","browser_download_url":"${baseV014}app-arm64-v8a-release.apk.sha256","size":4}
+          ]}
+        ]
+    """.trimIndent()
+
+    @Test
+    fun selectApkAsset_choosesAbiBySupportedAbisPriority() {
+        val json = splitReleaseJson()
+
+        val arm64 = Updater.selectUpdate(
+            Updater.parseReleases(json, supportedAbis = listOf("arm64-v8a", "armeabi-v7a"))
+        )!!
+        assertEquals("${baseV014}app-arm64-v8a-release.apk", arm64.downloadUrl)
+        assertEquals("${baseV014}app-arm64-v8a-release.apk.sha256", arm64.sha256Url)
+        assertEquals(222L, arm64.sizeBytes)
+
+        val v7a = Updater.selectUpdate(
+            Updater.parseReleases(json, supportedAbis = listOf("armeabi-v7a", "arm64-v8a"))
+        )!!
+        assertEquals("${baseV014}app-armeabi-v7a-release.apk", v7a.downloadUrl)
+        assertEquals("${baseV014}app-armeabi-v7a-release.apk.sha256", v7a.sha256Url)
+        assertEquals(111L, v7a.sizeBytes)
+
+        // Cihazın SUPPORTED_ABIS sırası asset sırasından önce gelir: x86_64 yoksa ikinci tercih seçilir.
+        val secondSupported = Updater.selectUpdate(
+            Updater.parseReleases(json, supportedAbis = listOf("x86_64", "armeabi-v7a", "arm64-v8a"))
+        )!!
+        assertEquals("${baseV014}app-armeabi-v7a-release.apk", secondSupported.downloadUrl)
+        assertEquals("${baseV014}app-armeabi-v7a-release.apk.sha256", secondSupported.sha256Url)
+    }
+
+    @Test
+    fun selectApkAsset_fallsBackToUniversalWhenNoAbiMatches() {
+        val json = splitReleaseJson()
+
+        val x86 = Updater.selectUpdate(
+            Updater.parseReleases(json, supportedAbis = listOf("x86_64", "x86"))
+        )!!
+        assertEquals("${baseV014}app-universal-release.apk", x86.downloadUrl)
+        assertEquals("${baseV014}app-universal-release.apk.sha256", x86.sha256Url)
+        assertEquals(333L, x86.sizeBytes)
+
+        val noAbis = Updater.selectUpdate(
+            Updater.parseReleases(json, supportedAbis = emptyList())
+        )!!
+        assertEquals("${baseV014}app-universal-release.apk", noAbis.downloadUrl)
+        assertEquals("${baseV014}app-universal-release.apk.sha256", noAbis.sha256Url)
+    }
+
+    @Test
+    fun parseReleases_keepsLegacySingleAppReleaseApkCompatibility() {
+        val json = """
+            [
+              {"tag_name":"v0.1.3","prerelease":false,"body":"eski sürüm","assets":[
+                {"name":"app-release.apk","browser_download_url":"${baseV013}app-release.apk","size":55084028},
+                {"name":"app-release.apk.sha256","browser_download_url":"${baseV013}app-release.apk.sha256","size":82}
+              ]}
+            ]
+        """.trimIndent()
+        val selected = Updater.selectUpdate(
+            Updater.parseReleases(json, supportedAbis = listOf("arm64-v8a", "armeabi-v7a"))
+        )!!
+        assertEquals("${baseV013}app-release.apk", selected.downloadUrl)
+        assertEquals("${baseV013}app-release.apk.sha256", selected.sha256Url)
+        assertEquals(55084028L, selected.sizeBytes)
+    }
+
+    @Test
+    fun selectApkAsset_prefersUniversalOverLegacyAliasWhenBothPresent() {
+        val json = """
+            [
+              {"tag_name":"v0.1.4","prerelease":false,"assets":[
+                {"name":"app-release.apk","browser_download_url":"${baseV014}app-release.apk","size":1},
+                {"name":"app-release.apk.sha256","browser_download_url":"${baseV014}app-release.apk.sha256","size":1},
+                {"name":"app-universal-release.apk","browser_download_url":"${baseV014}app-universal-release.apk","size":2},
+                {"name":"app-universal-release.apk.sha256","browser_download_url":"${baseV014}app-universal-release.apk.sha256","size":1}
+              ]}
+            ]
+        """.trimIndent()
+        val selected = Updater.selectUpdate(
+            Updater.parseReleases(json, supportedAbis = listOf("x86_64"))
+        )!!
+        assertEquals("${baseV014}app-universal-release.apk", selected.downloadUrl)
+        assertEquals("${baseV014}app-universal-release.apk.sha256", selected.sha256Url)
+    }
+
+    @Test
+    fun parseReleases_selectedAbiWithoutSha256LeavesShaUrlNull() {
+        val json = """
+            [
+              {"tag_name":"v0.1.4","prerelease":false,"body":"sha yok","assets":[
+                {"name":"app-arm64-v8a-release.apk","browser_download_url":"${baseV014}app-arm64-v8a-release.apk","size":222},
+                {"name":"app-universal-release.apk","browser_download_url":"${baseV014}app-universal-release.apk","size":333},
+                {"name":"app-universal-release.apk.sha256","browser_download_url":"${baseV014}app-universal-release.apk.sha256","size":5}
+              ]}
+            ]
+        """.trimIndent()
+        val selected = Updater.selectUpdate(
+            Updater.parseReleases(json, supportedAbis = listOf("arm64-v8a"))
+        )!!
+        assertEquals("${baseV014}app-arm64-v8a-release.apk", selected.downloadUrl)
+        assertNull(selected.sha256Url)
+        assertEquals(222L, selected.sizeBytes)
+    }
+
+    @Test
+    fun parseReleases_matchesSha256OfSelectedApkAmongMultipleVariants() {
+        val json = splitReleaseJson()
+        val variants = listOf(
+            listOf("arm64-v8a") to "app-arm64-v8a-release.apk",
+            listOf("armeabi-v7a") to "app-armeabi-v7a-release.apk",
+            listOf("x86_64") to "app-universal-release.apk"
+        )
+        for ((abis, asset) in variants) {
+            val selected = Updater.selectUpdate(
+                Updater.parseReleases(json, supportedAbis = abis)
+            )!!
+            assertEquals("${baseV014}$asset", selected.downloadUrl)
+            assertEquals("${baseV014}$asset.sha256", selected.sha256Url)
+        }
+
+        // Seçilen APK'nın .sha256 asset'i güvenilmezse başka varyantın güvenilir .sha256'sı kullanılmaz.
+        val untrustedSelectedSha = json.replace(
+            "\"${baseV014}app-arm64-v8a-release.apk.sha256\"",
+            "\"https://evil.example/app-arm64-v8a-release.apk.sha256\""
+        )
+        val arm64 = Updater.selectUpdate(
+            Updater.parseReleases(untrustedSelectedSha, supportedAbis = listOf("arm64-v8a"))
+        )!!
+        assertEquals("${baseV014}app-arm64-v8a-release.apk", arm64.downloadUrl)
+        assertNull(arm64.sha256Url)
     }
 
     @Test
