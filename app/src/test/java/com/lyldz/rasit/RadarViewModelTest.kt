@@ -9,6 +9,7 @@ import com.lyldz.rasit.data.model.WeatherException
 import com.lyldz.rasit.radar.RadarError
 import com.lyldz.rasit.radar.RadarException
 import com.lyldz.rasit.radar.RadarOverlay
+import com.lyldz.rasit.radar.RadarPlaybackPolicy
 import com.lyldz.rasit.radar.RadarUiPolicy
 import com.lyldz.rasit.ui.RadarViewModel
 import kotlinx.coroutines.cancel
@@ -274,6 +275,81 @@ class RadarViewModelTest {
             assertEquals(RadarError.Parse, state.radarError)
             assertTrue(state.loadedOnce)
             assertFalse(state.isLoading)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun sliderScrub_stopsPlaybackAndKeepsSelectionMatchedByTimeAcrossRefresh() = vmTest {
+        val deps = TestContainer(cities = FakeCityRepository(listOf(testCity("a", "A"))))
+        deps.radar.frames = listOf(frame(100), frame(200), frame(300))
+        val vm = deps.radarViewModel()
+        try {
+            advanceUntilIdle()
+            vm.loadRadar()
+            advanceUntilIdle()
+            vm.toggleRadarPlayback()
+            assertTrue(vm.radar.value.isPlaying)
+
+            // Slider sürüklemesini ham değerden güvenli kare indeksine çevir.
+            val scrubIndex = RadarPlaybackPolicy.sliderIndex(0.2f, deps.radar.frames.size)
+            assertEquals(0, scrubIndex)
+            vm.selectRadarFrame(scrubIndex)
+            assertFalse("Sürükleme oynatmayı durdurmalı", vm.radar.value.isPlaying)
+            assertEquals(100L, vm.radar.value.selectedFrame?.timeSeconds)
+            assertEquals(
+                RadarPlaybackPolicy.sliderValue(vm.radar.value.selectedIndex, deps.radar.frames.size),
+                RadarPlaybackPolicy.sliderValue(scrubIndex, deps.radar.frames.size),
+                0f
+            )
+
+            // Yenilemede aynı zaman (100) yeni manifestte farklı indekste olsa bile korunur.
+            deps.radar.frames = listOf(frame(300), frame(100), frame(200))
+            vm.loadRadar(force = true)
+            advanceUntilIdle()
+            val refreshed = vm.radar.value
+            assertEquals(1, refreshed.selectedIndex)
+            assertEquals(100L, refreshed.selectedFrame?.timeSeconds)
+            assertEquals(1f, RadarPlaybackPolicy.sliderValue(refreshed.selectedIndex, refreshed.frames.size), 0f)
+            assertEquals("2/3", RadarPlaybackPolicy.frameCounter(refreshed.selectedIndex, refreshed.frames.size))
+            assertFalse(refreshed.isPlaying)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun emptyAndSingleFrameStates_areSafeForPlaybackSelectionAndAdvance() = vmTest {
+        val deps = TestContainer(cities = FakeCityRepository(listOf(testCity("a", "A"))))
+        val vm = deps.radarViewModel()
+        try {
+            advanceUntilIdle()
+            // Hiç kare yokken tüm kontroller çökmeden yok sayılır.
+            vm.toggleRadarPlayback()
+            vm.advanceRadarFrame()
+            vm.selectRadarFrame(7)
+            vm.pauseRadar()
+            val empty = vm.radar.value
+            assertTrue(empty.frames.isEmpty())
+            assertEquals(0, empty.selectedIndex)
+            assertFalse(empty.isPlaying)
+            assertNull(empty.selectedFrame)
+            assertEquals("0/0", RadarPlaybackPolicy.frameCounter(empty.selectedIndex, empty.frames.size))
+
+            // Tek karede oynatma ve ilerletme kapalı kalır; seçim güvenle 0'da kalır.
+            deps.radar.frames = listOf(frame(500))
+            vm.loadRadar(force = true)
+            advanceUntilIdle()
+            vm.toggleRadarPlayback()
+            assertFalse(vm.radar.value.isPlaying)
+            vm.advanceRadarFrame()
+            vm.selectRadarFrame(9)
+            val single = vm.radar.value
+            assertEquals(0, single.selectedIndex)
+            assertEquals(500L, single.selectedFrame?.timeSeconds)
+            assertFalse(RadarPlaybackPolicy.canPlay(single.frames.size))
+            assertNull(RadarPlaybackPolicy.sliderRange(single.frames.size))
         } finally {
             vm.viewModelScope.cancel()
         }

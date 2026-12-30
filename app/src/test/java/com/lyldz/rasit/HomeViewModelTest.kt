@@ -9,6 +9,7 @@ import com.lyldz.rasit.data.model.TempUnit
 import com.lyldz.rasit.data.model.ThemeMode
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.repository.RefreshOutcome
+import com.lyldz.rasit.radar.RadarContextPolicy
 import com.lyldz.rasit.ui.HomeViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
@@ -412,6 +413,36 @@ class HomeViewModelTest {
             assertEquals("Konum izni verilmedi. Şehri listeden seçebilirsiniz.", vm.message.value)
         } finally {
             vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun rainSignal_readsSharedRainSignalForRadarContextLineAndHidesWithoutData() = vmTest {
+        val cityA = testCity("a", "İstanbul")
+        val deps = TestContainer(cities = FakeCityRepository(listOf(cityA), cityA.id))
+        deps.cacheStore.entries["a"] = testCached(fetchedAt = System.currentTimeMillis())
+        val vm = deps.homeViewModel()
+        try {
+            advanceUntilIdle()
+            val signal = vm.rainSignal.value
+            assertTrue(signal != null)
+            assertEquals("İstanbul", signal!!.cityName)
+            assertEquals(
+                "Tahmin: Önümüzdeki 2 saatte yağış beklenmiyor",
+                RadarContextPolicy.rainSummary(signal, signal.fetchedAt)
+            )
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+
+        val emptyDeps = TestContainer()
+        val emptyVm = emptyDeps.homeViewModel()
+        try {
+            advanceUntilIdle()
+            assertNull(emptyVm.rainSignal.value)
+            assertNull(RadarContextPolicy.rainSummary(emptyVm.rainSignal.value, System.currentTimeMillis()))
+        } finally {
+            emptyVm.viewModelScope.cancel()
         }
     }
 }

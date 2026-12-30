@@ -1,5 +1,6 @@
 package com.lyldz.rasit.util
 
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -66,6 +67,48 @@ object TimeFormat {
             "${dt.dayOfMonth} $month ${dt.format(clock)}"
         }.getOrDefault("—")
 
+    /**
+     * Radar kare zamanı (epoch saniye) ile cihaz saati (epoch milisaniye) arasındaki
+     * farkı okunaklı göreli etikete çevirir:
+     *
+     * - 1 dakikadan yakın geçmiş/gelecek: `"Şimdi"`
+     * - geçmiş: `"-40 dk"`, `"-2 sa"`, `"-2 gün"`
+     * - gelecek: `"+5 dk"`, `"+1 sa"`
+     * - geçersiz veya taşma sınırındaki epoch değerleri: `"—"`
+     *
+     * Saf ve deterministiktir; cihaz saatine göre güncellenmesi UI'ın `now` değerine bağlıdır.
+     */
+    fun formatRadarRelative(frameEpochSeconds: Long, nowEpochMillis: Long): String {
+        if (frameEpochSeconds <= 0L || nowEpochMillis <= 0L) return "—"
+        val frameInstant = runCatching { Instant.ofEpochSecond(frameEpochSeconds) }.getOrNull()
+            ?: return "—"
+        val nowInstant = runCatching { Instant.ofEpochMilli(nowEpochMillis) }.getOrNull()
+            ?: return "—"
+        val duration = runCatching { Duration.between(frameInstant, nowInstant) }.getOrNull()
+            ?: return "—"
+        val isFuture = duration.isNegative
+        val absSeconds = if (isFuture) {
+            val negativeSeconds = duration.seconds
+            if (negativeSeconds == Long.MIN_VALUE) {
+                Long.MAX_VALUE
+            } else {
+                // Negatif Duration normalize edilirken nanos pozitif kalır; tam saniye
+                // kısmı bir eksik temsil edilebilir.
+                val whole = -negativeSeconds
+                if (duration.nano != 0) whole - 1 else whole
+            }
+        } else {
+            duration.seconds
+        }
+        if (absSeconds < RELATIVE_NOW_WINDOW_SECONDS) return "Şimdi"
+        val prefix = if (isFuture) "+" else "-"
+        return when {
+            absSeconds < SECONDS_PER_HOUR -> "$prefix${absSeconds / SECONDS_PER_MINUTE} dk"
+            absSeconds < SECONDS_PER_DAY -> "$prefix${absSeconds / SECONDS_PER_HOUR} sa"
+            else -> "$prefix${absSeconds / SECONDS_PER_DAY} gün"
+        }
+    }
+
     fun weekdayName(isoDate: String?): String {
         val date = runCatching { LocalDate.parse(isoDate ?: "") }.getOrNull() ?: return "—"
         return when (date.dayOfWeek.value) {
@@ -83,4 +126,9 @@ object TimeFormat {
         val date = runCatching { LocalDate.parse(isoDate ?: "") }.getOrNull() ?: return ""
         return date.dayOfMonth.toString()
     }
+
+    private const val RELATIVE_NOW_WINDOW_SECONDS = 60L
+    private const val SECONDS_PER_MINUTE = 60L
+    private const val SECONDS_PER_HOUR = 3_600L
+    private const val SECONDS_PER_DAY = 86_400L
 }

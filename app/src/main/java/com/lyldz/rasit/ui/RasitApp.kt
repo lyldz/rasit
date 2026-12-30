@@ -169,7 +169,7 @@ private fun AppScaffold(
                                 onOpenSettings = { tab = Tab.SETTINGS },
                                 wideContent = wideHome
                             )
-                            Tab.RADAR -> RadarRoute(radarViewModel)
+                            Tab.RADAR -> RadarRoute(radarViewModel, homeViewModel)
                             Tab.CITIES -> CitiesRoute(
                                 citiesViewModel = citiesViewModel,
                                 homeViewModel = homeViewModel,
@@ -216,11 +216,15 @@ private fun HomeRoute(
     )
 }
 
-/** Radar rotası yalnızca kendi RadarViewModel state'ini toplar. */
+/**
+ * Radar rotası kendi RadarViewModel state'ini ve Issue #9 ortak `RainSignal`
+ * sonucunu toplar; bağlam satırı radar ekranına ayrı bir prop olarak geçer.
+ */
 @Composable
-private fun RadarRoute(radarViewModel: RadarViewModel) {
+private fun RadarRoute(radarViewModel: RadarViewModel, homeViewModel: HomeViewModel) {
     val state by radarViewModel.radar.collectAsStateWithLifecycle()
     val city by radarViewModel.city.collectAsStateWithLifecycle()
+    val rainSignal by homeViewModel.rainSignal.collectAsStateWithLifecycle()
     RadarScreen(
         state = state,
         city = city,
@@ -230,7 +234,8 @@ private fun RadarRoute(radarViewModel: RadarViewModel) {
         onSelectFrame = radarViewModel::selectRadarFrame,
         onTogglePlay = radarViewModel::toggleRadarPlayback,
         onAdvance = radarViewModel::advanceRadarFrame,
-        onPause = radarViewModel::pauseRadar
+        onPause = radarViewModel::pauseRadar,
+        rainSignal = rainSignal
     )
 }
 
