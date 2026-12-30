@@ -94,4 +94,16 @@ object Units {
 
     fun formatPollen(value: Double?): String =
         if (value == null || !value.isFinite()) "—" else "${formatNumber(value, 0)} tane/m³"
+
+    /** Süreyi "9 sa 15 dk" biçiminde yazar; geçersiz/negatif sürede "—" döner. */
+    fun formatDayLength(minutes: Int?): String {
+        if (minutes == null || minutes <= 0) return "—"
+        val hours = minutes / 60
+        val remaining = minutes % 60
+        return when {
+            hours == 0 -> "$remaining dk"
+            remaining == 0 -> "$hours sa"
+            else -> "$hours sa $remaining dk"
+        }
+    }
 }

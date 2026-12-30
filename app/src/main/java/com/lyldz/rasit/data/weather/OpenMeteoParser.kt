@@ -105,6 +105,7 @@ object OpenMeteoParser {
         val winds = hourly.optJSONArray("wind_speed_10m")
         val gusts = hourly.optJSONArray("wind_gusts_10m")
         val dayFlags = hourly.optJSONArray("is_day")
+        val pressures = hourly.optJSONArray("pressure_msl")
         val result = ArrayList<HourlyPoint>(times.length())
         for (i in 0 until times.length()) {
             val time = times.optStringOrNull(i)?.takeIf { it.isNotBlank() } ?: continue
@@ -124,7 +125,8 @@ object OpenMeteoParser {
                     humidityPercent = humidity.intAt(i),
                     windSpeedKmh = winds.doubleAt(i),
                     windGustsKmh = gusts.doubleAt(i),
-                    isDay = dayFlags.intAt(i)?.let { it == 1 } ?: true
+                    isDay = dayFlags.intAt(i)?.let { it == 1 } ?: true,
+                    pressureHpa = pressures.doubleAt(i)
                 )
             )
         }

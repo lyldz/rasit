@@ -80,9 +80,13 @@ import com.lyldz.rasit.ui.components.InlineErrorBanner
 import com.lyldz.rasit.ui.components.LineIcon
 import com.lyldz.rasit.ui.components.LineIconKind
 import com.lyldz.rasit.ui.components.LoadingState
+import com.lyldz.rasit.ui.components.MetricDetailSheet
+import com.lyldz.rasit.ui.components.MetricDetailTarget
+import com.lyldz.rasit.ui.components.MetricKind
 import com.lyldz.rasit.ui.components.PrimaryButton
 import com.lyldz.rasit.ui.components.SectionTitle
 import com.lyldz.rasit.ui.components.SunArc
+import com.lyldz.rasit.ui.components.UvScaleBar
 import com.lyldz.rasit.ui.components.WeatherGlyph
 import com.lyldz.rasit.ui.theme.LocalRasitPalette
 import com.lyldz.rasit.ui.theme.LocalReducedMotion
@@ -90,6 +94,7 @@ import com.lyldz.rasit.ui.theme.tnum
 import com.lyldz.rasit.util.TimeFormat
 import com.lyldz.rasit.util.Units
 import com.lyldz.rasit.util.WeatherCodes
+import com.lyldz.rasit.util.WeatherInsights
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,6 +112,7 @@ fun HomeScreen(
 ) {
     val palette = LocalRasitPalette.current
     var showCitySheet by remember { mutableStateOf(false) }
+    var detailTarget by remember { mutableStateOf<MetricDetailTarget?>(null) }
     val shownCity = state.city ?: cities.firstOrNull { it.id == selectedCityId } ?: cities.firstOrNull()
 
     Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
@@ -211,7 +217,9 @@ fun HomeScreen(
                         settings = settings,
                         wide = wideContent,
                         onRetry = onRefresh,
-                        onOpenSettings = onOpenSettings
+                        onOpenSettings = onOpenSettings,
+                        onMetricClick = { kind -> detailTarget = MetricDetailTarget.Metric(kind) },
+                        onDayClick = { date -> detailTarget = MetricDetailTarget.Day(date) }
                     )
                 }
             }
@@ -239,6 +247,17 @@ fun HomeScreen(
                 }
             )
         }
+    }
+
+    val detailForecast = state.cached?.forecast
+    val currentDetailTarget = detailTarget
+    if (currentDetailTarget != null && detailForecast != null) {
+        MetricDetailSheet(
+            target = currentDetailTarget,
+            forecast = detailForecast,
+            settings = settings,
+            onDismiss = { detailTarget = null }
+        )
     }
 }
 
@@ -340,7 +359,9 @@ private fun HomeContent(
     settings: Settings,
     wide: Boolean,
     onRetry: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onMetricClick: (MetricKind) -> Unit,
+    onDayClick: (String) -> Unit
 ) {
     val cached = state.cached ?: return
     val forecast = cached.forecast
@@ -361,14 +382,14 @@ private fun HomeContent(
                 }
                 item(key = "hero") { HeroWithNote(forecast, cached, settings) }
                 item(key = "hourly") { HourlySection(forecast, settings) }
-                item(key = "daily") { DailySection(forecast, settings) }
+                item(key = "daily") { DailySection(forecast, settings, onDayClick) }
             }
             LazyColumn(
                 modifier = Modifier.weight(0.85f).fillMaxHeight(),
                 contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
-                item(key = "metrics") { MetricsGrid(forecast, settings) }
+                item(key = "metrics") { MetricsGrid(forecast, settings, onMetricClick) }
                 item(key = "sun") { SunArc(forecast) }
                 item(key = "air") { AirQualitySection(cached) }
                 item(key = "footer") { AttributionFooter() }
@@ -386,10 +407,10 @@ private fun HomeContent(
                 }
             }
             item(key = "hero") { HeroWithNote(forecast, cached, settings) }
-            item(key = "metrics") { MetricsGrid(forecast, settings) }
+            item(key = "metrics") { MetricsGrid(forecast, settings, onMetricClick) }
             item(key = "sun") { SunArc(forecast) }
             item(key = "hourly") { HourlySection(forecast, settings) }
-            item(key = "daily") { DailySection(forecast, settings) }
+            item(key = "daily") { DailySection(forecast, settings, onDayClick) }
             item(key = "air") { AirQualitySection(cached) }
             item(key = "footer") { AttributionFooter() }
         }
@@ -504,39 +525,64 @@ private fun CurrentHero(forecast: Forecast, cached: CachedWeather, settings: Set
     }
 }
 
-private data class MetricCellData(val label: String, val value: String, val sub: String)
+private data class MetricCellData(
+    val label: String,
+    val value: String,
+    val sub: String,
+    val kind: MetricKind,
+    val uvValue: Double? = null
+)
 
 @Composable
-private fun MetricsGrid(forecast: Forecast, settings: Settings) {
+private fun MetricsGrid(
+    forecast: Forecast,
+    settings: Settings,
+    onMetricClick: (MetricKind) -> Unit
+) {
     val palette = LocalRasitPalette.current
     val current = forecast.current
     val hour = ForecastSelector.currentHour(forecast)
     val today = ForecastSelector.today(forecast)
+    val pressureTrend = WeatherInsights.pressureTrend(forecast.hourly, current.time)
+    val windDirection = WeatherInsights.windCompass(current.windDirectionDeg)
     val cells = listOf(
         MetricCellData(
             label = "Yağış",
             value = Units.formatPrecip(hour?.precipitationMm ?: current.precipitationMm),
-            sub = "Olasılık ${Units.formatPercentage(hour?.precipitationProbability)}"
+            sub = "Olasılık ${Units.formatPercentage(hour?.precipitationProbability)}",
+            kind = MetricKind.PRECIPITATION
         ),
         MetricCellData(
             label = "Rüzgâr",
             value = Units.formatWind(current.windSpeedKmh, settings.windUnit),
-            sub = "Hamle ${Units.formatWind(current.windGustsKmh, settings.windUnit)}"
+            sub = buildString {
+                append("Hamle ${Units.formatWind(current.windGustsKmh, settings.windUnit)}")
+                windDirection?.let { append(" · ${it.label}") }
+            },
+            kind = MetricKind.WIND
         ),
         MetricCellData(
             label = "Nem",
             value = Units.formatHumidity(current.humidityPercent),
-            sub = ""
+            sub = WeatherInsights.humidityContextLabel(
+                current.humidityPercent,
+                current.temperatureC,
+                current.dewPointC
+            ).ifBlank { "Veri yok" },
+            kind = MetricKind.HUMIDITY
         ),
         MetricCellData(
             label = "Basınç",
             value = Units.formatPressure(current.pressureHpa),
-            sub = ""
+            sub = WeatherInsights.pressureContextLabel(current.pressureHpa, pressureTrend),
+            kind = MetricKind.PRESSURE
         ),
         MetricCellData(
             label = "Çiy noktası",
             value = Units.formatTemp(current.dewPointC, settings.tempUnit),
-            sub = ""
+            sub = WeatherInsights.dewPointComfortLabel(current.temperatureC, current.dewPointC)
+                .ifBlank { "Veri yok" },
+            kind = MetricKind.DEW_POINT
         ),
         MetricCellData(
             label = "UV",
@@ -544,7 +590,9 @@ private fun MetricsGrid(forecast: Forecast, settings: Settings) {
             sub = buildString {
                 append(Units.uvCategory(hour?.uvIndex))
                 today?.uvIndexMax?.let { append(" · Maks ${Units.formatUv(it)}") }
-            }
+            },
+            kind = MetricKind.UV,
+            uvValue = hour?.uvIndex
         )
     )
     val shape = RoundedCornerShape(12.dp)
@@ -573,6 +621,14 @@ private fun MetricsGrid(forecast: Forecast, settings: Settings) {
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 76.dp)
+                            .clickable(
+                                role = Role.Button,
+                                onClickLabel = "${cell.label} detayını aç"
+                            ) { onMetricClick(cell.kind) }
+                            .semantics(mergeDescendants = true) {
+                                contentDescription =
+                                    "${cell.label}: ${cell.value}. ${cell.sub}. Detay için dokunun."
+                            }
                             .padding(horizontal = 14.dp, vertical = 12.dp)
                     ) {
                         Text(
@@ -593,6 +649,10 @@ private fun MetricsGrid(forecast: Forecast, settings: Settings) {
                                 style = MaterialTheme.typography.labelSmall.tnum(),
                                 color = palette.muted
                             )
+                        }
+                        if (cell.kind == MetricKind.UV) {
+                            Spacer(Modifier.height(6.dp))
+                            UvScaleBar(cell.uvValue)
                         }
                     }
                 }
@@ -748,7 +808,11 @@ private fun PrecipChart(hours: List<HourlyPoint>) {
 }
 
 @Composable
-private fun DailySection(forecast: Forecast, settings: Settings) {
+private fun DailySection(
+    forecast: Forecast,
+    settings: Settings,
+    onDayClick: (String) -> Unit
+) {
     val palette = LocalRasitPalette.current
     val shape = RoundedCornerShape(12.dp)
     val days = forecast.daily.take(10)
@@ -789,7 +853,12 @@ private fun DailySection(forecast: Forecast, settings: Settings) {
             ) {
                 days.forEachIndexed { index, day ->
                     if (index > 0) Hairline()
-                    DailyRow(index = index, day = day, settings = settings)
+                    DailyRow(
+                        index = index,
+                        day = day,
+                        settings = settings,
+                        onClick = { onDayClick(day.date) }
+                    )
                 }
             }
         }
@@ -797,24 +866,44 @@ private fun DailySection(forecast: Forecast, settings: Settings) {
 }
 
 @Composable
-private fun DailyRow(index: Int, day: DailyPoint, settings: Settings) {
+private fun DailyRow(
+    index: Int,
+    day: DailyPoint,
+    settings: Settings,
+    onClick: () -> Unit
+) {
     val palette = LocalRasitPalette.current
+    val label = TimeFormat.dayLabel(index, day.date)
+    val shortDate = TimeFormat.formatShortDate(day.date)
+    val prob = day.precipitationProbabilityMax ?: 0
+    val description = buildString {
+        append("$label $shortDate")
+        append(", en düşük ${Units.formatTemp(day.tempMinC, settings.tempUnit)}")
+        append(", en yüksek ${Units.formatTemp(day.tempMaxC, settings.tempUnit)}")
+        if (prob >= 10) append(", yağış olasılığı %$prob")
+        append(". Detay için dokunun.")
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 54.dp)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = "$label günü detayını aç"
+            ) { onClick() }
+            .semantics(mergeDescendants = true) { contentDescription = description }
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.width(96.dp)) {
             Text(
-                text = TimeFormat.dayLabel(index, day.date),
+                text = label,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                 color = palette.text,
                 maxLines = 1
             )
             Text(
-                text = TimeFormat.formatShortDate(day.date),
+                text = shortDate,
                 style = MaterialTheme.typography.labelSmall.tnum(),
                 color = palette.muted
             )
@@ -827,7 +916,6 @@ private fun DailyRow(index: Int, day: DailyPoint, settings: Settings) {
             warn = palette.warn
         )
         Spacer(Modifier.width(10.dp))
-        val prob = day.precipitationProbabilityMax ?: 0
         Text(
             text = if (prob >= 10) "%$prob" else "",
             style = MaterialTheme.typography.labelMedium.tnum(),
