@@ -169,6 +169,135 @@ class OpenMeteoParserTest {
         assertEquals(1, forecast.daily.size)
         assertNull(forecast.daily[0].weatherCode)
         assertNull(forecast.daily[0].sunrise)
+        assertNull(forecast.minutely15)
+    }
+
+    @Test
+    fun parseForecast_readsMinutely15AndDistinguishesMissingSection() {
+        val json = """
+            {
+              "timezone": "Europe/Istanbul",
+              "utc_offset_seconds": 10800,
+              "current": {
+                "time": "2026-12-29T08:30",
+                "temperature_2m": 7.0,
+                "weather_code": 61
+              },
+              "hourly": {
+                "time": ["2026-12-29T08:00"],
+                "temperature_2m": [7.0],
+                "weather_code": [61]
+              },
+              "daily": {
+                "time": ["2026-12-29"],
+                "temperature_2m_max": [10.0],
+                "temperature_2m_min": [5.0]
+              },
+              "minutely_15": {
+                "time": ["2026-12-29T08:30", "2026-12-29T08:45", "2026-12-29T09:00"],
+                "precipitation": [0.0, 0.4, null],
+                "precipitation_probability": [10, 70, 50],
+                "weather_code": [3, 61, 80]
+              }
+            }
+        """.trimIndent()
+        val forecast = OpenMeteoParser.parseForecast(json, 10L)
+        val minutely = forecast.minutely15
+        assertNotNull(minutely)
+        assertEquals(3, minutely!!.size)
+        assertEquals("2026-12-29T08:30", minutely[0].time)
+        assertEquals(0.0, minutely[0].precipitationMm!!, 0.001)
+        assertEquals(10, minutely[0].precipitationProbability)
+        assertEquals(3, minutely[0].weatherCode)
+        assertEquals(0.4, minutely[1].precipitationMm!!, 0.001)
+        assertEquals(70, minutely[1].precipitationProbability)
+        assertEquals(61, minutely[1].weatherCode)
+        assertNull(minutely[2].precipitationMm)
+        assertEquals(50, minutely[2].precipitationProbability)
+        assertEquals(80, minutely[2].weatherCode)
+
+        // minutely_15 yoksa "veri yok" (null) olarak kalmalı, sıfır yağış listesiyle karışmamalı.
+        assertNull(OpenMeteoParser.parseForecast(forecastJson, 0L).minutely15)
+    }
+
+    @Test
+    fun parseForecast_malformedMinutely15DoesNotBreakHourlyOrDaily() {
+        val json = """
+            {
+              "timezone": "Europe/Istanbul",
+              "utc_offset_seconds": 10800,
+              "current": {
+                "time": "2026-12-29T08:30",
+                "temperature_2m": 7.0,
+                "weather_code": 61
+              },
+              "hourly": {
+                "time": ["2026-12-29T08:00", "2026-12-29T09:00"],
+                "temperature_2m": [7.0, 8.0],
+                "precipitation_probability": [40, 60],
+                "precipitation": [0.1, 0.3],
+                "weather_code": [61, 63]
+              },
+              "daily": {
+                "time": ["2026-12-29"],
+                "weather_code": [61],
+                "temperature_2m_max": [10.0],
+                "temperature_2m_min": [5.0]
+              },
+              "minutely_15": {
+                "time": [
+                  "2026-12-29T08:00", "bozuk", "2026-02-30T08:00",
+                  "2026-12-29T08:45", "2026-12-29T09:00", "2026-12-29T09:15"
+                ],
+                "precipitation": [-1.0, 2.0, 3.0, 0.5, 1e999],
+                "precipitation_probability": [150, 70, 70, 70, 75],
+                "weather_code": [999, 61, 61, null, 80]
+              }
+            }
+        """.trimIndent()
+        val forecast = OpenMeteoParser.parseForecast(json, 11L)
+        // Saatlik ve günlük tahmin bozulmamalı.
+        assertEquals(2, forecast.hourly.size)
+        assertEquals(61, forecast.hourly[0].weatherCode)
+        assertEquals(63, forecast.hourly[1].weatherCode)
+        assertEquals(1, forecast.daily.size)
+        assertEquals(10.0, forecast.daily[0].tempMaxC!!, 0.001)
+
+        // Geçersiz zaman damgası ve aralık dışı değerler temizlenir; kalan geçerli noktalar korunur.
+        val minutely = forecast.minutely15
+        assertNotNull(minutely)
+        assertEquals(2, minutely!!.size)
+        assertEquals("2026-12-29T08:45", minutely[0].time)
+        assertEquals(0.5, minutely[0].precipitationMm!!, 0.001)
+        assertEquals(70, minutely[0].precipitationProbability)
+        assertNull(minutely[0].weatherCode)
+        assertEquals("2026-12-29T09:00", minutely[1].time)
+        assertNull(minutely[1].precipitationMm)
+        assertEquals(75, minutely[1].precipitationProbability)
+        assertEquals(80, minutely[1].weatherCode)
+
+        // Yanlış tipteki minutely_15 bloğu da tahmini bozmamalı.
+        val wrongType = """
+            {
+              "timezone": "Europe/Istanbul",
+              "current": {"time": "2026-12-29T08:30", "temperature_2m": 7.0, "weather_code": 61},
+              "hourly": {
+                "time": ["2026-12-29T08:00", "2026-12-29T09:00"],
+                "temperature_2m": [7.0, 8.0],
+                "weather_code": [61, 63]
+              },
+              "daily": {
+                "time": ["2026-12-29"],
+                "temperature_2m_max": [10.0],
+                "temperature_2m_min": [5.0]
+              },
+              "minutely_15": []
+            }
+        """.trimIndent()
+        val wrongTypeForecast = OpenMeteoParser.parseForecast(wrongType, 12L)
+        assertNull(wrongTypeForecast.minutely15)
+        assertEquals(2, wrongTypeForecast.hourly.size)
+        assertEquals(1, wrongTypeForecast.daily.size)
     }
 
     @Test
@@ -321,7 +450,11 @@ class OpenMeteoParserTest {
         assertTrue(forecastUrl.contains("current=temperature_2m"))
         assertTrue(forecastUrl.contains("hourly=temperature_2m"))
         assertTrue(forecastUrl.contains("daily=weather_code"))
+        assertTrue(forecastUrl.contains("minutely_15=precipitation,precipitation_probability,weather_code"))
         assertTrue(forecastUrl.contains("forecast_days=10"))
+        val noMinutelyUrl = defaultSource.buildForecastUrl(41.0082, 28.9784, includeMinutely15 = false)
+        assertFalse(noMinutelyUrl.contains("minutely_15"))
+        assertFalse(noMinutelyUrl.contains("minutely15"))
         val airUrl = defaultSource.buildAirQualityUrl(41.0082, 28.9784)
         assertTrue(airUrl.startsWith("https://air-quality-api.open-meteo.com/v1/air-quality?"))
         assertTrue(airUrl.contains("european_aqi"))

@@ -6,6 +6,7 @@ import com.lyldz.rasit.data.model.CurrentWeather
 import com.lyldz.rasit.data.model.DailyPoint
 import com.lyldz.rasit.data.model.Forecast
 import com.lyldz.rasit.data.model.HourlyPoint
+import com.lyldz.rasit.data.model.Minutely15Point
 import com.lyldz.rasit.util.optStrictBooleanOrNull
 import com.lyldz.rasit.util.optStrictDoubleOrNull
 import com.lyldz.rasit.util.optStrictIntOrNull
@@ -100,6 +101,18 @@ object WeatherCacheCodec {
                 })
             }
         })
+        f.minutely15?.let { points ->
+            put("minutely_15", JSONArray().apply {
+                points.forEach { p ->
+                    put(JSONObject().apply {
+                        put("time", p.time)
+                        putFinite("precipitationMm", p.precipitationMm)
+                        putN("precipitationProbability", p.precipitationProbability)
+                        putN("weatherCode", p.weatherCode)
+                    })
+                }
+            })
+        }
     }
 
     private fun decodeForecast(o: JSONObject): Forecast? {
@@ -172,8 +185,31 @@ object WeatherCacheCodec {
             longitude = o.optStrictDoubleOrNull("longitude") ?: 0.0,
             current = current,
             hourly = hourly,
-            daily = daily
+            daily = daily,
+            minutely15 = decodeMinutely15(o)
         )
+    }
+
+    /**
+     * `minutely_15` anahtarı yoksa/eski önbellekse `null` ("veri yok") döner; anahtar
+     * varsa bozuk değerler nokta bazında temizlenir. Sıfır yağışlı geçerli noktalar korunur.
+     */
+    private fun decodeMinutely15(o: JSONObject): List<Minutely15Point>? {
+        if (!o.has("minutely_15") || o.isNull("minutely_15")) return null
+        val array = o.optJSONArray("minutely_15") ?: return null
+        val result = ArrayList<Minutely15Point>(array.length())
+        for (i in 0 until array.length()) {
+            val p = array.optJSONObject(i) ?: continue
+            val time = p.optStringOrNull("time")?.trim()?.takeIf { it.isNotBlank() } ?: continue
+            val point = Minutely15Point(
+                time = time,
+                precipitationMm = p.dbl("precipitationMm"),
+                precipitationProbability = p.intv("precipitationProbability"),
+                weatherCode = p.intv("weatherCode")
+            ).sanitized() ?: continue
+            result.add(point)
+        }
+        return result
     }
 
     private fun encodeAirQuality(a: AirQuality): JSONObject = JSONObject().apply {

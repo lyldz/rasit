@@ -1,11 +1,18 @@
 package com.lyldz.rasit.data.model
 
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+
 sealed class WeatherError(val message: String) {
     data object Network : WeatherError(
         "Sunucuya ulaşılamadı. İnternet bağlantınızı ve sunucu adresini kontrol edin."
     )
 
-    data class Server(val code: Int) : WeatherError(
+    /**
+     * HTTP hata yanıtı. [responseBody] yalnız hata nedenini sınıflandırmak için tutulan
+     * sınırlı bir tanılama parçasıdır; kullanıcıya gösterilmez.
+     */
+    data class Server(val code: Int, val responseBody: String? = null) : WeatherError(
         "Hava durumu sunucusu yanıt vermedi (HTTP $code)."
     )
 
@@ -40,8 +47,59 @@ data class Forecast(
     val longitude: Double,
     val current: CurrentWeather,
     val hourly: List<HourlyPoint>,
-    val daily: List<DailyPoint>
+    val daily: List<DailyPoint>,
+    /**
+     * Open-Meteo `minutely_15` bloğu.
+     *
+     * `null`: bölüm yanıtta yok, model desteklemiyor veya eski önbellek ("veri yok").
+     * Boş olmayan liste: bloktan ayrıştırılmış geçerli 15 dakikalık noktalar. Yağışın
+     * gerçekten 0 mm olduğu durum noktaların 0 değerleriyle temsil edilir; bu, veri
+     * yokluğundan farklıdır.
+     */
+    val minutely15: List<Minutely15Point>? = null
 )
+
+/**
+ * Open-Meteo `minutely_15` bloğundaki tek bir 15 dakikalık nokta.
+ *
+ * Zaman damgası projedeki diğer tahmin noktalarıyla aynı biçimde yerel ISO tarih-saattir
+ * (`yyyy-MM-dd'T'HH:mm`). Geçersiz zaman damgası, sonlu olmayan/negatif miktar,
+ * `0..100` dışı olasılık veya `0..99` dışı hava kodu [sanitized] tarafından güvenle temizlenir.
+ */
+data class Minutely15Point(
+    val time: String,
+    val precipitationMm: Double?,
+    val precipitationProbability: Int?,
+    val weatherCode: Int? = null
+) {
+    /** Geçersiz alanları null'a indirger; tamamen boş kalan noktayı düşürür. */
+    fun sanitized(): Minutely15Point? {
+        if (!isValidMinutelyTime(time)) return null
+        val cleanMm = precipitationMm?.takeIf { it.isFinite() && it >= 0.0 }
+        val cleanProbability = precipitationProbability?.takeIf { it in PROBABILITY_RANGE }
+        val cleanCode = weatherCode?.takeIf { it in WEATHER_CODE_RANGE }
+        if (cleanMm == null && cleanProbability == null && cleanCode == null) return null
+        return Minutely15Point(
+            time = time.trim(),
+            precipitationMm = cleanMm,
+            precipitationProbability = cleanProbability,
+            weatherCode = cleanCode
+        )
+    }
+
+    companion object {
+        private val PROBABILITY_RANGE = 0..100
+        private val WEATHER_CODE_RANGE = 0..99
+
+        /** Geçerli, takvim tutarlı yerel ISO tarih-saat mi? */
+        fun isValidMinutelyTime(time: String): Boolean {
+            if (time.isBlank()) return false
+            return runCatching {
+                LocalDateTime.parse(time.trim(), DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+            }.isSuccess
+        }
+    }
+}
 
 data class CurrentWeather(
     val time: String,
