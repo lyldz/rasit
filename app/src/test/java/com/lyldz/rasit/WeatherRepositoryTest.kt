@@ -1,14 +1,19 @@
 package com.lyldz.rasit
 
 import com.lyldz.rasit.data.model.AirQuality
+import com.lyldz.rasit.data.model.CitySummary
+import com.lyldz.rasit.data.model.CitySummaryDataSource
 import com.lyldz.rasit.data.model.Forecast
 import com.lyldz.rasit.data.model.ForecastModel
+import com.lyldz.rasit.data.model.SavedCity
 import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.model.ServerPreset
 import com.lyldz.rasit.data.model.WeatherDataSource
 import com.lyldz.rasit.data.model.WeatherError
 import com.lyldz.rasit.data.model.WeatherException
+import com.lyldz.rasit.data.weather.HttpOfflineException
 import com.lyldz.rasit.data.weather.HttpRateLimitException
+import com.lyldz.rasit.data.weather.HttpTimeoutException
 import com.lyldz.rasit.data.repository.DefaultWeatherRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -23,6 +28,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 class WeatherRepositoryTest {
@@ -40,6 +46,12 @@ class WeatherRepositoryTest {
         mugwortPollen = 0.0,
         olivePollen = 0.0,
         ragweedPollen = 0.0
+    )
+
+    private data class ErrorCase(
+        val thrown: Exception,
+        val settings: Settings,
+        val expected: WeatherError
     )
 
     private fun source(
@@ -171,8 +183,10 @@ class WeatherRepositoryTest {
         assertNull(outcome.error)
         val cached = outcome.cached!!
         assertEquals(forecast, cached.forecast)
-        // Mevcut davranış: AQI isteği başarısız olursa taze tahmin kaydedilir, AQI başarısız işaretlenir.
-        assertNull(cached.airQuality)
+        // AQI isteği başarısız olursa taze tahmin kaydedilir, ÖNCEKİ başarılı AQI korunur,
+        // AQI başarısız işaretlenir (P1-04: geçici AQ kesintisi iyi değeri silmez).
+        assertEquals(previous.airQuality, cached.airQuality)
+        assertEquals(30, cached.airQuality!!.europeanAqi)
         assertTrue(cached.airQualityFailed)
         assertEquals(2_000L, cached.fetchedAt)
         assertEquals(cached, store.entries[city.id])
@@ -346,5 +360,477 @@ class WeatherRepositoryTest {
         assertEquals(WeatherError.Server(429, "slow down"), outcome.error)
         assertEquals(previous, outcome.cached)
         assertEquals(previous, store.entries[city.id])
+    }
+
+    @Test
+    fun refresh_airQualityFailureWithoutPrevious_keepsAirQualityNull() = runBlocking {
+        val store = FakeWeatherCacheStore()
+        val city = testCity("a", "A")
+        val forecast = testForecast(fetchedAt = 2_000L, temperatureC = 14.0, weatherCode = 61)
+        val repository = DefaultWeatherRepository(store) { _ ->
+            source(forecast = forecast, airQuality = null)
+        }
+
+        val outcome = repository.refresh(city, Settings())
+
+        assertNull(outcome.error)
+        val cached = outcome.cached!!
+        assertEquals(forecast, cached.forecast)
+        assertNull(cached.airQuality)
+        assertTrue(cached.airQualityFailed)
+        assertEquals(cached, store.entries[city.id])
+    }
+
+    @Test
+    fun refresh_airQualitySuccess_replacesPreviousAirQuality() = runBlocking {
+        val store = FakeWeatherCacheStore()
+        val city = testCity("a", "A")
+        val previous = testCached(fetchedAt = 1_000L, temperatureC = 12.0).copy(
+            airQuality = testAirQuality(aqi = 30),
+            airQualityFailed = false
+        )
+        store.entries[city.id] = previous
+        val forecast = testForecast(fetchedAt = 2_000L, temperatureC = 14.0, weatherCode = 61)
+        val freshAir = testAirQuality(aqi = 55)
+        val repository = DefaultWeatherRepository(store) { _ ->
+            source(forecast = forecast, airQuality = freshAir)
+        }
+
+        val outcome = repository.refresh(city, Settings())
+
+        assertNull(outcome.error)
+        val cached = outcome.cached!!
+        assertEquals(forecast, cached.forecast)
+        assertEquals(freshAir, cached.airQuality)
+        assertEquals(55, cached.airQuality!!.europeanAqi)
+        assertFalse(cached.airQualityFailed)
+        assertEquals(cached, store.entries[city.id])
+    }
+
+    @Test
+    fun refresh_airQualityTimeout_isSwallowedAndKeepsPreviousAirQuality() = runBlocking {
+        val store = FakeWeatherCacheStore()
+        val city = testCity("a", "A")
+        val previous = testCached(fetchedAt = 1_000L, temperatureC = 12.0).copy(
+            airQuality = testAirQuality(aqi = 30),
+            airQualityFailed = false
+        )
+        store.entries[city.id] = previous
+        val forecast = testForecast(fetchedAt = 2_000L, temperatureC = 14.0, weatherCode = 61)
+        val repository = DefaultWeatherRepository(store) { _ ->
+            object : WeatherDataSource {
+                override suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast = forecast
+
+                override suspend fun fetchAirQuality(latitude: Double, longitude: Double): AirQuality =
+                    throw HttpTimeoutException()
+            }
+        }
+
+        val outcome = repository.refresh(city, Settings())
+
+        assertNull(outcome.error)
+        val cached = outcome.cached!!
+        assertEquals(forecast, cached.forecast)
+        assertEquals(previous.airQuality, cached.airQuality)
+        assertTrue(cached.airQualityFailed)
+        assertEquals(cached, store.entries[city.id])
+    }
+
+    @Test
+    fun newerRefreshFailure_doesNotDiscardOlderInFlightSuccess() = runBlocking {
+        // N2/P2-03: yeni nesil hata verirse eski neslin başarılı taze yanıtı önbelleğe yazılır.
+        val store = FakeWeatherCacheStore()
+        val city = testCity("a", "A")
+        val firstStarted = CompletableDeferred<Unit>()
+        val firstGate = CompletableDeferred<Unit>()
+        val calls = AtomicInteger(0)
+        val repository = DefaultWeatherRepository(store) { _ ->
+            object : WeatherDataSource {
+                override suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast {
+                    return if (calls.incrementAndGet() == 1) {
+                        firstStarted.complete(Unit)
+                        firstGate.await()
+                        testForecast(fetchedAt = 1_000L, temperatureC = 10.0)
+                    } else {
+                        throw WeatherException(WeatherError.Network)
+                    }
+                }
+
+                override suspend fun fetchAirQuality(latitude: Double, longitude: Double): AirQuality =
+                    throw WeatherException(WeatherError.Network)
+            }
+        }
+
+        val older = async(Dispatchers.Default) { repository.refresh(city, Settings()) }
+        firstStarted.await()
+        val newer = repository.refresh(city, Settings())
+
+        assertEquals(WeatherError.Network, newer.error)
+        assertNull("Başarısız yeni istek eski başarıyı önbelleğe yazmayı engellememeli", store.entries["a"])
+
+        firstGate.complete(Unit)
+        val olderOutcome = older.await()
+
+        assertNull(olderOutcome.error)
+        assertEquals(10.0, olderOutcome.cached!!.forecast.current.temperatureC, 0.0)
+        assertEquals(10.0, store.entries["a"]!!.forecast.current.temperatureC, 0.0)
+    }
+
+    @Test
+    fun invalidSettingsEarlyReturn_doesNotDiscardOlderInFlightSuccess() = runBlocking {
+        // P2-03: geçersiz ayar erken dönüşü nesil artırıp eski başarılı fetch'i düşürmemeli.
+        val store = FakeWeatherCacheStore()
+        val city = testCity("a", "A")
+        val firstStarted = CompletableDeferred<Unit>()
+        val firstGate = CompletableDeferred<Unit>()
+        val repository = DefaultWeatherRepository(store) { _ ->
+            object : WeatherDataSource {
+                override suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast {
+                    firstStarted.complete(Unit)
+                    firstGate.await()
+                    return testForecast(fetchedAt = 1_000L, temperatureC = 10.0)
+                }
+
+                override suspend fun fetchAirQuality(latitude: Double, longitude: Double): AirQuality =
+                    throw WeatherException(WeatherError.Network)
+            }
+        }
+
+        val older = async(Dispatchers.Default) { repository.refresh(city, Settings()) }
+        firstStarted.await()
+        val invalid = repository.refresh(
+            city,
+            Settings(serverPreset = ServerPreset.CUSTOM, customServerUrl = "http://gecersiz.example.com")
+        )
+        assertEquals(WeatherError.InvalidServer, invalid.error)
+
+        firstGate.complete(Unit)
+        val olderOutcome = older.await()
+
+        assertNull(olderOutcome.error)
+        assertEquals(10.0, olderOutcome.cached!!.forecast.current.temperatureC, 0.0)
+        assertEquals(10.0, store.entries["a"]!!.forecast.current.temperatureC, 0.0)
+    }
+
+    @Test
+    fun newerFailureAfterOlderSuccess_returnsLatestCachedSuccess() = runBlocking {
+        val store = FakeWeatherCacheStore()
+        val city = testCity("a", "A")
+        val calls = AtomicInteger(0)
+        val repository = DefaultWeatherRepository(store) { _ ->
+            object : WeatherDataSource {
+                override suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast {
+                    return if (calls.incrementAndGet() == 1) {
+                        testForecast(fetchedAt = 1_000L, temperatureC = 10.0)
+                    } else {
+                        throw WeatherException(WeatherError.Network)
+                    }
+                }
+
+                override suspend fun fetchAirQuality(latitude: Double, longitude: Double): AirQuality =
+                    throw WeatherException(WeatherError.Network)
+            }
+        }
+
+        val first = repository.refresh(city, Settings())
+        assertNull(first.error)
+        assertEquals(10.0, first.cached!!.forecast.current.temperatureC, 0.0)
+
+        val second = repository.refresh(city, Settings())
+        assertEquals(WeatherError.Network, second.error)
+        // Hata yanıtı başlangıçtaki eski kopyayı değil, önbellekteki en yeni başarıyı taşır.
+        assertEquals(10.0, second.cached!!.forecast.current.temperatureC, 0.0)
+        assertEquals(10.0, store.entries["a"]!!.forecast.current.temperatureC, 0.0)
+    }
+
+    @Test
+    fun refresh_mapsTimeoutOfflineAndCustomServerErrors() = runBlocking {
+        val city = testCity("a", "A")
+        val customSettings = Settings(
+            serverPreset = ServerPreset.CUSTOM,
+            customServerUrl = "https://gecerli.example.com"
+        )
+        val cases = listOf(
+            ErrorCase(HttpTimeoutException(), Settings(), WeatherError.Timeout),
+            ErrorCase(HttpTimeoutException(), customSettings, WeatherError.Timeout),
+            ErrorCase(HttpOfflineException(), Settings(), WeatherError.Network),
+            ErrorCase(HttpOfflineException(), customSettings, WeatherError.CustomServerUnreachable),
+            ErrorCase(WeatherException(WeatherError.Timeout), Settings(), WeatherError.Timeout),
+            ErrorCase(
+                WeatherException(WeatherError.CustomServerUnreachable),
+                customSettings,
+                WeatherError.CustomServerUnreachable
+            )
+        )
+        for (case in cases) {
+            val store = FakeWeatherCacheStore()
+            val previous = testCached(fetchedAt = 1_000L, temperatureC = 12.0)
+            store.entries[city.id] = previous
+            val repository = DefaultWeatherRepository(store) { _ ->
+                object : WeatherDataSource {
+                    override suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast =
+                        throw case.thrown
+
+                    override suspend fun fetchAirQuality(latitude: Double, longitude: Double): AirQuality =
+                        throw WeatherException(WeatherError.Network)
+                }
+            }
+
+            val outcome = repository.refresh(city, case.settings)
+
+            assertEquals("Hata eşlemesi: ${case.thrown}", case.expected, outcome.error)
+            assertEquals(previous, outcome.cached)
+            assertEquals(previous, store.entries[city.id])
+        }
+    }
+
+    // ---------------------------------------------------------------- CitySummary batch
+
+    private fun summary(temp: Double, fetchedAt: Long = 5_000L, code: Int? = 0): CitySummary =
+        CitySummary(
+            temperatureC = temp,
+            weatherCode = code,
+            isDay = true,
+            tempMaxC = temp + 3.0,
+            tempMinC = temp - 3.0,
+            precipitationProbabilityMax = 20,
+            fetchedAt = fetchedAt
+        )
+
+    private class FakeSummarySource(
+        private val onSummaries: suspend (List<SavedCity>) -> List<CitySummary?>
+    ) : WeatherDataSource, CitySummaryDataSource {
+        val summaryCalls = CopyOnWriteArrayList<List<SavedCity>>()
+
+        override suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast =
+            throw WeatherException(WeatherError.Network)
+
+        override suspend fun fetchAirQuality(latitude: Double, longitude: Double): AirQuality =
+            throw WeatherException(WeatherError.Network)
+
+        override suspend fun fetchCitySummaries(cities: List<SavedCity>): List<CitySummary?> {
+            summaryCalls += cities.toList()
+            return onSummaries(cities)
+        }
+    }
+
+    @Test
+    fun citySummaries_batchesInChunksAndMapsByIdInOrder() = runBlocking {
+        val store = FakeWeatherCacheStore()
+        val cities = (0 until 30).map { testCity("c$it", "C$it") }
+        val source = FakeSummarySource { chunk ->
+            chunk.map { city -> summary(city.id.removePrefix("c").toDouble(), fetchedAt = 100L) }
+        }
+        val repository = DefaultWeatherRepository(store) { source }
+
+        val outcome = repository.citySummaries(cities, Settings())
+
+        assertNull(outcome.error)
+        assertEquals(30, outcome.summaries.size)
+        // Chunk ≤ 25: 30 şehir → 25 + 5.
+        assertEquals(listOf(25, 5), source.summaryCalls.map { it.size })
+        assertEquals(cities.map { it.id }, source.summaryCalls.flatten().map { it.id })
+        for (i in 0 until 30) {
+            assertEquals(i.toDouble(), outcome.summaries["c$i"]!!.temperatureC!!, 0.0)
+        }
+        assertTrue(store.entries.isEmpty())
+    }
+
+    @Test
+    fun citySummaries_emptyListAndNonSupportingSourceReturnEmptyWithoutError() = runBlocking {
+        var factoryCalls = 0
+        val repository = DefaultWeatherRepository(FakeWeatherCacheStore()) { _ ->
+            factoryCalls++
+            source(forecast = testForecast())
+        }
+
+        val empty = repository.citySummaries(emptyList(), Settings())
+        assertTrue(empty.summaries.isEmpty())
+        assertNull(empty.error)
+        assertEquals("Boş liste veri kaynağı kurmamalı", 0, factoryCalls)
+
+        // CitySummaryDataSource uygulamayan kaynak: boş harita, hata yok (mevcut fake'ler kırılmaz).
+        val unsupported = repository.citySummaries(listOf(testCity("a", "A")), Settings())
+        assertTrue(unsupported.summaries.isEmpty())
+        assertNull(unsupported.error)
+        assertEquals(1, factoryCalls)
+    }
+
+    @Test
+    fun citySummaries_batchFailure_smallListFallsBackIndividually() = runBlocking {
+        val cities = listOf(testCity("a", "A"), testCity("b", "B"), testCity("c", "C"))
+        val source = FakeSummarySource { chunk ->
+            if (chunk.size > 1) throw WeatherException(WeatherError.Server(400))
+            when (chunk.single().id) {
+                "a" -> listOf(summary(11.0))
+                "b" -> throw WeatherException(WeatherError.Parse)
+                else -> listOf(summary(13.0))
+            }
+        }
+        val repository = DefaultWeatherRepository(FakeWeatherCacheStore()) { source }
+
+        val outcome = repository.citySummaries(cities, Settings())
+
+        // Başarılı tek tek yanıtlar korunur, ilk hata raporlanır.
+        assertEquals(setOf("a", "c"), outcome.summaries.keys)
+        assertEquals(11.0, outcome.summaries["a"]!!.temperatureC!!, 0.0)
+        assertEquals(13.0, outcome.summaries["c"]!!.temperatureC!!, 0.0)
+        assertEquals(WeatherError.Parse, outcome.error)
+        assertEquals(
+            listOf(listOf("a", "b", "c"), listOf("a"), listOf("b"), listOf("c")),
+            source.summaryCalls.map { call -> call.map { it.id } }
+        )
+    }
+
+    @Test
+    fun citySummaries_batchFailure_largeListReturnsEmptyAndErrorWithoutFallback() = runBlocking {
+        val cities = (0 until 6).map { testCity("c$it", "C$it") }
+        val source = FakeSummarySource { throw HttpTimeoutException() }
+        val repository = DefaultWeatherRepository(FakeWeatherCacheStore()) { source }
+
+        val outcome = repository.citySummaries(cities, Settings())
+
+        assertTrue(outcome.summaries.isEmpty())
+        assertEquals(WeatherError.Timeout, outcome.error)
+        assertEquals("6 şehir > 5: tek tek fallback yapılmamalı", 1, source.summaryCalls.size)
+    }
+
+    @Test
+    fun citySummaries_fallbackAllNullReportsOriginalBatchError() = runBlocking {
+        val cities = listOf(testCity("a", "A"), testCity("b", "B"))
+        val source = FakeSummarySource { chunk ->
+            if (chunk.size > 1) throw WeatherException(WeatherError.Server(400))
+            listOf(null)
+        }
+        val repository = DefaultWeatherRepository(FakeWeatherCacheStore()) { source }
+
+        val outcome = repository.citySummaries(cities, Settings())
+
+        assertTrue(outcome.summaries.isEmpty())
+        assertEquals(WeatherError.Server(400), outcome.error)
+        assertEquals(3, source.summaryCalls.size)
+    }
+
+    @Test
+    fun citySummaries_invalidCustomServerReturnsInvalidServerWithoutFactoryCall() = runBlocking {
+        var factoryCalls = 0
+        val repository = DefaultWeatherRepository(FakeWeatherCacheStore()) { _ ->
+            factoryCalls++
+            error("Geçersiz sunucu adresinde veri kaynağı oluşturulmamalıydı")
+        }
+
+        val outcome = repository.citySummaries(
+            listOf(testCity("a", "A")),
+            Settings(serverPreset = ServerPreset.CUSTOM, customServerUrl = "http://gecersiz.example.com")
+        )
+
+        assertEquals(WeatherError.InvalidServer, outcome.error)
+        assertTrue(outcome.summaries.isEmpty())
+        assertEquals(0, factoryCalls)
+    }
+
+    @Test
+    fun citySummaries_mapsTransportErrorsLikeRefresh() = runBlocking {
+        val cities = (0 until 6).map { testCity("c$it", "C$it") }
+        val customSettings = Settings(
+            serverPreset = ServerPreset.CUSTOM,
+            customServerUrl = "https://gecerli.example.com"
+        )
+        val cases = listOf(
+            ErrorCase(HttpTimeoutException(), Settings(), WeatherError.Timeout),
+            ErrorCase(
+                HttpRateLimitException(retryAfterSeconds = 60L, responseBody = "slow"),
+                Settings(),
+                WeatherError.Server(429, "slow")
+            ),
+            ErrorCase(HttpOfflineException(), Settings(), WeatherError.Network),
+            ErrorCase(HttpOfflineException(), customSettings, WeatherError.CustomServerUnreachable),
+            ErrorCase(WeatherException(WeatherError.Parse), Settings(), WeatherError.Parse),
+            ErrorCase(IllegalStateException("beklenmeyen"), Settings(), WeatherError.Network)
+        )
+        for (case in cases) {
+            val source = FakeSummarySource { throw case.thrown }
+            val repository = DefaultWeatherRepository(FakeWeatherCacheStore()) { source }
+
+            val outcome = repository.citySummaries(cities, case.settings)
+
+            assertEquals("Hata eşlemesi: ${case.thrown}", case.expected, outcome.error)
+            assertTrue(outcome.summaries.isEmpty())
+            assertEquals("6 şehirde fallback yok", 1, source.summaryCalls.size)
+        }
+    }
+
+    @Test
+    fun citySummaries_cancellationIsPropagated() = runBlocking {
+        val cancellation = CancellationException("iptal")
+        val source = FakeSummarySource { throw cancellation }
+        val repository = DefaultWeatherRepository(FakeWeatherCacheStore()) { source }
+
+        try {
+            repository.citySummaries(listOf(testCity("a", "A")), Settings())
+            fail("İptal istisnası yutulmamalıydı")
+        } catch (e: CancellationException) {
+            assertSame(cancellation, e)
+        }
+    }
+
+    @Test
+    fun citySummaries_smallListTimeoutDoesNotRepeatRequestPerCity() = runBlocking {
+        val cities = listOf(testCity("a", "A"), testCity("b", "B"), testCity("c", "C"))
+        val source = FakeSummarySource { throw HttpTimeoutException() }
+        val repository = DefaultWeatherRepository(FakeWeatherCacheStore()) { source }
+
+        val outcome = repository.citySummaries(cities, Settings())
+
+        // Zaman aşımında tekil fallback yok: 3 şehir için 3×120 sn beklenmez, tek hata döner.
+        assertEquals(WeatherError.Timeout, outcome.error)
+        assertTrue(outcome.summaries.isEmpty())
+        assertEquals("Zaman aşımında yalnız 1 batch isteği", 1, source.summaryCalls.size)
+    }
+
+    @Test
+    fun citySummaries_singleCityBadRequestDoesNotRepeatSameRequest() = runBlocking {
+        val source = FakeSummarySource { throw WeatherException(WeatherError.Server(400)) }
+        val repository = DefaultWeatherRepository(FakeWeatherCacheStore()) { source }
+
+        val outcome = repository.citySummaries(listOf(testCity("a", "A")), Settings())
+
+        // Tek şehirde batch zaten tek istek; aynı istek ikinci kez tekrarlanmaz.
+        assertEquals(WeatherError.Server(400), outcome.error)
+        assertTrue(outcome.summaries.isEmpty())
+        assertEquals(1, source.summaryCalls.size)
+    }
+
+    @Test
+    fun citySummaries_smallListRateLimitDoesNotFallback() = runBlocking {
+        val cities = listOf(testCity("a", "A"), testCity("b", "B"))
+        val source = FakeSummarySource {
+            throw HttpRateLimitException(retryAfterSeconds = 60L, responseBody = "slow")
+        }
+        val repository = DefaultWeatherRepository(FakeWeatherCacheStore()) { source }
+
+        val outcome = repository.citySummaries(cities, Settings())
+
+        // 429'da her şehir için yeni istek atmak rate limit'i daha da kötüleştirir.
+        assertEquals(WeatherError.Server(429, "slow"), outcome.error)
+        assertTrue(outcome.summaries.isEmpty())
+        assertEquals(1, source.summaryCalls.size)
+    }
+
+    @Test
+    fun citySummaries_customServerUnreachableDoesNotFallback() = runBlocking {
+        val cities = listOf(testCity("a", "A"), testCity("b", "B"))
+        val source = FakeSummarySource { throw HttpOfflineException() }
+        val repository = DefaultWeatherRepository(FakeWeatherCacheStore()) { source }
+        val settings = Settings(
+            serverPreset = ServerPreset.CUSTOM,
+            customServerUrl = "https://gecerli.example.com"
+        )
+
+        val outcome = repository.citySummaries(cities, settings)
+
+        assertEquals(WeatherError.CustomServerUnreachable, outcome.error)
+        assertTrue(outcome.summaries.isEmpty())
+        assertEquals(1, source.summaryCalls.size)
     }
 }

@@ -59,6 +59,7 @@ sealed class RadarError(val message: String) {
             WeatherError.Parse -> Parse
             WeatherError.InvalidServer -> InvalidServer
             WeatherError.MapInit, WeatherError.MapLoad, WeatherError.Location -> Network
+            WeatherError.Timeout, WeatherError.CustomServerUnreachable -> Network
         }
     }
 }

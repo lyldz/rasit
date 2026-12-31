@@ -36,7 +36,9 @@ class WeatherCodesTest {
         1, 2 -> if (isDay) WeatherGlyphKind.PARTLY_CLOUDY else WeatherGlyphKind.PARTLY_CLOUDY_NIGHT
         3 -> WeatherGlyphKind.CLOUDY
         45, 48 -> WeatherGlyphKind.FOG
-        51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82 -> WeatherGlyphKind.RAIN
+        51, 53, 55, 61, 63, 65, 80, 81, 82 -> WeatherGlyphKind.RAIN
+        // Donan çisenti (56/57) ve donan yağmur (66/67) SLEET; kar sağanağı (86) SNOW.
+        56, 57, 66, 67 -> WeatherGlyphKind.SLEET
         71, 73, 75, 77, 85, 86 -> WeatherGlyphKind.SNOW
         95, 96, 99 -> WeatherGlyphKind.THUNDER
         else -> WeatherGlyphKind.CLOUDY
@@ -98,8 +100,10 @@ class WeatherCodesTest {
     @Test
     fun freezingRainAndHeavySnowBoundaries() {
         assertFalse(WeatherCodes.isFreezingRain(null))
-        assertFalse(WeatherCodes.isFreezingRain(66))
+        // 66 (hafif donan yağmur) ve 67 (kuvvetli donan yağmur) birlikte donan yağmur sayılır.
+        assertTrue(WeatherCodes.isFreezingRain(66))
         assertTrue(WeatherCodes.isFreezingRain(67))
+        assertFalse(WeatherCodes.isFreezingRain(65))
         assertFalse(WeatherCodes.isFreezingRain(68))
 
         assertFalse(WeatherCodes.isHeavySnow(null))
@@ -133,11 +137,30 @@ class WeatherCodesTest {
         assertTrue(WeatherCodes.isSevere(98))
         assertTrue(WeatherCodes.isSevere(99))
         assertFalse(WeatherCodes.isSevere(64))
-        assertFalse(WeatherCodes.isSevere(66))
+        assertTrue(WeatherCodes.isSevere(66))
         assertFalse(WeatherCodes.isSevere(74))
         assertFalse(WeatherCodes.isSevere(81))
         assertFalse(WeatherCodes.isSevere(85))
         assertFalse(WeatherCodes.isSevere(94))
         assertFalse(WeatherCodes.isSevere(100))
+    }
+
+    @Test
+    fun sleetAndSnowShowerGlyphs_areMappedToDedicatedKinds() {
+        for (code in listOf(56, 57, 66, 67)) {
+            assertEquals("Kod $code SLEET olmalı", WeatherGlyphKind.SLEET, WeatherCodes.glyph(code, isDay = true))
+            assertEquals("Kod $code SLEET olmalı", WeatherGlyphKind.SLEET, WeatherCodes.glyph(code, isDay = false))
+        }
+        for (code in listOf(71, 73, 75, 77, 85, 86)) {
+            assertEquals("Kod $code SNOW olmalı", WeatherGlyphKind.SNOW, WeatherCodes.glyph(code, isDay = true))
+        }
+        // 96/99 dolu ile fırtına olarak THUNDER kalır; SLEET'e düşmez.
+        for (code in listOf(95, 96, 99)) {
+            assertEquals(WeatherGlyphKind.THUNDER, WeatherCodes.glyph(code, isDay = true))
+        }
+        // Donan yağmur/çisenti açıklamaları değişmez.
+        assertEquals("Donan çisenti", WeatherCodes.describe(56))
+        assertEquals("Donan yağmur", WeatherCodes.describe(66))
+        assertEquals("Kar sağanağı", WeatherCodes.describe(86))
     }
 }

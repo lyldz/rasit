@@ -6,19 +6,28 @@ import com.lyldz.rasit.data.model.CurrentWeather
 import com.lyldz.rasit.data.model.DailyPoint
 import com.lyldz.rasit.data.model.Forecast
 import com.lyldz.rasit.data.model.HourlyPoint
+import com.lyldz.rasit.data.model.Minutely15Point
 import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.model.TempUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDateTime
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
 class LiveWeatherFormatTest {
 
     private val hourFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:00")
+    private val minuteFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm")
+    private val offset = ZoneOffset.ofHours(3)
+    private val anchorLocal = LocalDateTime.of(2026, 12, 29, 12, 30)
+    private val anchorNow = nowAt(anchorLocal)
+
+    private fun nowAt(local: LocalDateTime): Long = local.toEpochSecond(offset) * 1000L
 
     private fun hour(
         index: Int,
@@ -41,8 +50,18 @@ class LiveWeatherFormatTest {
         )
     }
 
+    private fun minute(offsetMinutes: Long, mm: Double?, prob: Int?, code: Int? = null): Minutely15Point =
+        Minutely15Point(
+            time = anchorLocal.plusMinutes(offsetMinutes).format(minuteFormatter),
+            precipitationMm = mm,
+            precipitationProbability = prob,
+            weatherCode = code
+        )
+
     private fun forecast(
         hours: List<HourlyPoint>,
+        minutely: List<Minutely15Point>? = null,
+        currentTime: String = "2026-12-29T12:30",
         daily: List<DailyPoint> = listOf(
             DailyPoint(
                 date = "2026-12-29",
@@ -65,7 +84,7 @@ class LiveWeatherFormatTest {
         latitude = 41.0,
         longitude = 29.0,
         current = CurrentWeather(
-            time = "2026-12-29T12:30",
+            time = currentTime,
             temperatureC = 14.0,
             apparentTemperatureC = 12.0,
             humidityPercent = 60,
@@ -80,7 +99,8 @@ class LiveWeatherFormatTest {
             dewPointC = 6.0
         ),
         hourly = hours,
-        daily = daily
+        daily = daily,
+        minutely15 = minutely
     )
 
     @Test
@@ -103,7 +123,8 @@ class LiveWeatherFormatTest {
         val content = LiveWeatherFormat.build(
             forecast = forecast(hours),
             cityName = "İstanbul",
-            settings = Settings(rainThresholdPercent = 50)
+            settings = Settings(rainThresholdPercent = 50),
+            now = anchorNow
         )
         assertEquals("İstanbul · Parçalı bulutlu · Yağış 15:00", content.title)
         assertEquals("14°", content.shortCriticalText)
@@ -127,7 +148,8 @@ class LiveWeatherFormatTest {
         val content = LiveWeatherFormat.build(
             forecast = forecast(hours),
             cityName = "İstanbul",
-            settings = Settings(rainThresholdPercent = 50)
+            settings = Settings(rainThresholdPercent = 50),
+            now = anchorNow
         )
         assertEquals("İstanbul · Parçalı bulutlu · Yağış yok", content.title)
         assertEquals("14°", content.shortCriticalText)
@@ -140,26 +162,37 @@ class LiveWeatherFormatTest {
     fun build_respectsThresholdDryHourAndSixHourWindow() {
         val belowThreshold = (0 until 12).map { i -> if (i == 1) hour(i, prob = 49, mm = 2.0, code = 61) else hour(i) }
         assertNull(
-            LiveWeatherFormat.build(forecast(belowThreshold), "İstanbul", Settings(rainThresholdPercent = 50)).rainClock
+            LiveWeatherFormat.build(
+                forecast(belowThreshold), "İstanbul", Settings(rainThresholdPercent = 50), now = anchorNow
+            ).rainClock
         )
 
         val zeroMm = (0 until 12).map { i -> if (i == 1) hour(i, prob = 90, mm = 0.0, code = 61) else hour(i) }
         assertNull(
-            LiveWeatherFormat.build(forecast(zeroMm), "İstanbul", Settings(rainThresholdPercent = 50)).rainClock
+            LiveWeatherFormat.build(
+                forecast(zeroMm), "İstanbul", Settings(rainThresholdPercent = 50), now = anchorNow
+            ).rainClock
         )
 
+        // 18:00 tam 6 saatlik pencerenin dışında (pencere [12:00, 18:00)); geri sayım gösterilmez.
         val later = (0 until 12).map { i -> if (i == 6) hour(i, prob = 90, mm = 2.0, code = 61) else hour(i) }
         assertNull(
-            LiveWeatherFormat.build(forecast(later), "İstanbul", Settings(rainThresholdPercent = 50)).rainClock
+            LiveWeatherFormat.build(
+                forecast(later), "İstanbul", Settings(rainThresholdPercent = 50), now = anchorNow
+            ).rainClock
         )
 
         val highThreshold = (0 until 12).map { i -> if (i == 2) hour(i, prob = 70, mm = 1.2, code = 61) else hour(i) }
         assertNull(
-            LiveWeatherFormat.build(forecast(highThreshold), "İstanbul", Settings(rainThresholdPercent = 80)).rainClock
+            LiveWeatherFormat.build(
+                forecast(highThreshold), "İstanbul", Settings(rainThresholdPercent = 80), now = anchorNow
+            ).rainClock
         )
         assertEquals(
             "14:00",
-            LiveWeatherFormat.build(forecast(highThreshold), "İstanbul", Settings(rainThresholdPercent = 70)).rainClock
+            LiveWeatherFormat.build(
+                forecast(highThreshold), "İstanbul", Settings(rainThresholdPercent = 70), now = anchorNow
+            ).rainClock
         )
     }
 
@@ -167,7 +200,7 @@ class LiveWeatherFormatTest {
     fun build_progressIsBoundedAndFallsBackWhenRangeMissing() {
         val hours = (0 until 6).map { hour(it) }
         val noDaily = forecast(hours, daily = emptyList())
-        val content = LiveWeatherFormat.build(noDaily, "İstanbul", Settings())
+        val content = LiveWeatherFormat.build(noDaily, "İstanbul", Settings(), now = anchorNow)
         assertEquals(50, content.progress)
         assertEquals("İstanbul · Parçalı bulutlu · Yağış yok", content.title)
         assertFalse(content.text.contains("En yüksek"))
@@ -190,35 +223,48 @@ class LiveWeatherFormatTest {
                 )
             )
         )
-        assertEquals(50, LiveWeatherFormat.build(narrow, "İstanbul", Settings()).progress)
+        assertEquals(50, LiveWeatherFormat.build(narrow, "İstanbul", Settings(), now = anchorNow).progress)
     }
 
     @Test
-    fun build_nullProbability_usesMmAndWeatherCodeFallback() {
+    fun build_nullProbability_usesMmAndWeatherCodeForSelectionButNeverFabricatesPercent() {
+        // Olasılık alanı yokken mm/kod yalnız saat seçimi için kullanılır; "olasılık" yazılmaz.
         val mmFallback = (0 until 6).map { i ->
             if (i == 2) hour(i, prob = null, mm = 0.8, code = 3) else hour(i)
         }
-        val mmContent = LiveWeatherFormat.build(forecast(mmFallback), "İstanbul", Settings(rainThresholdPercent = 50))
+        val mmContent = LiveWeatherFormat.build(
+            forecast(mmFallback), "İstanbul", Settings(rainThresholdPercent = 50), now = anchorNow
+        )
         assertEquals("İstanbul · Parçalı bulutlu · Yağış 14:00", mmContent.title)
-        assertEquals("14°", mmContent.shortCriticalText)
-        assertEquals(65, mmContent.rainProbability)
-        assertTrue(mmContent.text.contains("Yağış 14:00 · %65"))
+        assertEquals("14:00", mmContent.rainClock)
+        assertNull(mmContent.rainProbability)
+        assertFalse(mmContent.text.contains("%"))
+        assertTrue(mmContent.text.contains("Yağış 14:00"))
+        assertEquals(90L, mmContent.rainEtaMinutes)
 
         val codeFallback = (0 until 6).map { i ->
             if (i == 1) hour(i, prob = null, mm = 0.0, code = 61) else hour(i)
         }
-        val codeContent = LiveWeatherFormat.build(forecast(codeFallback), "İstanbul", Settings(rainThresholdPercent = 50))
+        val codeContent = LiveWeatherFormat.build(
+            forecast(codeFallback), "İstanbul", Settings(rainThresholdPercent = 50), now = anchorNow
+        )
         assertEquals("İstanbul · Parçalı bulutlu · Yağış 13:00", codeContent.title)
-        assertEquals(50, codeContent.rainProbability)
+        assertNull(codeContent.rainProbability)
+        assertFalse(codeContent.text.contains("%"))
+        assertEquals("30 dk", codeContent.shortCriticalText)
 
         val dryFallback = (0 until 6).map { i ->
             if (i == 1) hour(i, prob = null, mm = 0.0, code = 3) else hour(i)
         }
-        val dryContent = LiveWeatherFormat.build(forecast(dryFallback), "İstanbul", Settings(rainThresholdPercent = 50))
+        val dryContent = LiveWeatherFormat.build(
+            forecast(dryFallback), "İstanbul", Settings(rainThresholdPercent = 50), now = anchorNow
+        )
         assertNull(dryContent.rainClock)
         assertEquals("İstanbul · Parçalı bulutlu · Yağış yok", dryContent.title)
 
-        val highThreshold = LiveWeatherFormat.build(forecast(mmFallback), "İstanbul", Settings(rainThresholdPercent = 80))
+        val highThreshold = LiveWeatherFormat.build(
+            forecast(mmFallback), "İstanbul", Settings(rainThresholdPercent = 80), now = anchorNow
+        )
         assertNull(highThreshold.rainClock)
     }
 
@@ -228,7 +274,8 @@ class LiveWeatherFormatTest {
         val content = LiveWeatherFormat.build(
             forecast = forecast(hours),
             cityName = "Ankara",
-            settings = Settings(tempUnit = TempUnit.FAHRENHEIT, rainThresholdPercent = 50)
+            settings = Settings(tempUnit = TempUnit.FAHRENHEIT, rainThresholdPercent = 50),
+            now = anchorNow
         )
         assertEquals("Ankara · Parçalı bulutlu · Yağış 13:00", content.title)
         assertEquals("30 dk", content.shortCriticalText)
@@ -236,5 +283,174 @@ class LiveWeatherFormatTest {
         assertTrue(content.text.contains("Hissedilen 54°"))
         assertTrue(content.text.contains("Yağış 13:00 · %80"))
         assertTrue(content.text.contains("Yağışa 30 dk"))
+    }
+
+    // ------------------------------------------------------------------ Cihaz saati (P1-01)
+
+    @Test
+    fun build_countsDownFromDeviceClockNotStaleAnchor() {
+        // Veri zamanı 12:30; cihaz saati 12:45. 13:00 yağışı 30 dk değil 15 dk uzakta olmalı.
+        val hours = (0 until 12).map { i -> if (i == 1) hour(i, prob = 70, mm = 1.2, code = 61) else hour(i) }
+        val now = nowAt(LocalDateTime.of(2026, 12, 29, 12, 45))
+        val content = LiveWeatherFormat.build(forecast(hours), "İstanbul", Settings(rainThresholdPercent = 50), now)
+        assertEquals("İstanbul · Parçalı bulutlu · Yağış 13:00", content.title)
+        assertEquals(15L, content.rainEtaMinutes)
+        assertEquals(LiveWeatherProgressMode.RAIN_COUNTDOWN, content.progressMode)
+        assertEquals(96, content.progress)
+        assertEquals("15 dk", content.shortCriticalText)
+        assertTrue(content.text.contains("Yağışa 15 dk"))
+        assertFalse(content.text.contains("Yağışa 30 dk"))
+
+        // Minutely pencere de cihaz saatinden başlar: 12:30 noktası geçmiş, 12:45 ilk fırsat (5 dk).
+        val minutely = listOf(
+            minute(0, 0.8, 90, 61),
+            minute(15, 0.4, 80, 61)
+        )
+        val minutelyNow = nowAt(LocalDateTime.of(2026, 12, 29, 12, 40))
+        val minutelyContent = LiveWeatherFormat.build(
+            forecast(hours, minutely = minutely), "İstanbul", Settings(rainThresholdPercent = 50), minutelyNow
+        )
+        assertEquals("İstanbul · Parçalı bulutlu · Yağış 12:45", minutelyContent.title)
+        assertEquals(5L, minutelyContent.rainEtaMinutes)
+        // 12:30 noktası (90%) geçmiş sayıldığı için kalan 12:45 noktasının gerçek olasılığı 80%.
+        assertEquals(80, minutelyContent.rainProbability)
+        assertTrue(minutelyContent.text.contains("Yağış 12:45 · %80"))
+        assertTrue(minutelyContent.text.contains("Yağışa 5 dk"))
+    }
+
+    @Test
+    fun build_freshAnchorWithFractionalNow_keepsCurrentPointAsNow() {
+        // Cihaz saati 12:30:40; 12:30 noktası "şimdi" sayılır (dakika hassasiyeti).
+        val minutely = listOf(minute(0, 0.6, 80, 61))
+        val hours = (0 until 12).map { hour(it) }
+        val now = anchorNow + 40_000L
+        val content = LiveWeatherFormat.build(
+            forecast(hours, minutely = minutely), "İstanbul", Settings(rainThresholdPercent = 50), now
+        )
+        assertEquals("İstanbul · Parçalı bulutlu · Yağış 12:30", content.title)
+        assertEquals(0L, content.rainEtaMinutes)
+        assertEquals(100, content.progress)
+        assertEquals("Şimdi", content.shortCriticalText)
+        assertEquals(LiveWeatherProgressMode.RAIN_COUNTDOWN, content.progressMode)
+    }
+
+    @Test
+    fun build_staleCacheHidesCountdownAndShowsPendingRainOnly() {
+        // Veri 12:30'dan, cihaz saati 14:30 (2 saat bayat): 15:00 yağışı için geri sayım/saat yok.
+        val hours = (0 until 12).map { i -> if (i == 3) hour(i, prob = 70, mm = 1.2, code = 61) else hour(i) }
+        val minutely = listOf(minute(15, 1.2, 90, 61), minute(30, 0.8, 85, 61))
+        val now = nowAt(LocalDateTime.of(2026, 12, 29, 14, 30))
+        val content = LiveWeatherFormat.build(
+            forecast(hours, minutely = minutely), "İstanbul", Settings(rainThresholdPercent = 50), now
+        )
+        assertEquals("İstanbul · Parçalı bulutlu · Yağmur bekleniyor", content.title)
+        assertNull(content.rainClock)
+        assertNull(content.rainProbability)
+        assertNull("Bayat veride geri sayım gösterilmez", content.rainEtaMinutes)
+        assertEquals("14°", content.shortCriticalText)
+        assertEquals(LiveWeatherProgressMode.TEMPERATURE_RANGE, content.progressMode)
+        assertEquals(60, content.progress)
+        assertTrue(content.text.contains("Yağmur bekleniyor"))
+        assertFalse(content.text.contains("Yağışa"))
+        assertFalse(content.text.contains("15:00"))
+        assertFalse(content.text.contains("%70"))
+        assertFalse(content.text.contains("%90"))
+    }
+
+    @Test
+    fun build_staleCacheWithOnlyPastRain_doesNotShowPastCountdown() {
+        // Yağış 13:00'teydi; cihaz saati 15:30. Geçmiş saat/geri sayım asla görünmez.
+        val hours = (0 until 12).map { i -> if (i == 1) hour(i, prob = 90, mm = 2.0, code = 61) else hour(i) }
+        val now = nowAt(LocalDateTime.of(2026, 12, 29, 15, 30))
+        val content = LiveWeatherFormat.build(forecast(hours), "İstanbul", Settings(rainThresholdPercent = 50), now)
+        assertNull(content.rainClock)
+        assertNull(content.rainEtaMinutes)
+        assertNull(content.rainProbability)
+        assertEquals("İstanbul · Parçalı bulutlu · Yağış yok", content.title)
+        assertEquals(LiveWeatherProgressMode.TEMPERATURE_RANGE, content.progressMode)
+        assertFalse(content.text.contains("Yağışa"))
+        assertFalse(content.text.contains("13:00"))
+    }
+
+    @Test
+    fun build_staleCacheWithSnowPending_usesKarWording() {
+        val hours = (0 until 12).map { i -> if (i == 3) hour(i, prob = 80, mm = 2.0, code = 71) else hour(i) }
+        val now = nowAt(LocalDateTime.of(2026, 12, 29, 14, 30))
+        val content = LiveWeatherFormat.build(forecast(hours), "İstanbul", Settings(rainThresholdPercent = 50), now)
+        assertEquals("İstanbul · Parçalı bulutlu · Kar bekleniyor", content.title)
+        assertTrue(content.text.contains("Kar bekleniyor"))
+        assertNull(content.rainClock)
+        assertEquals(LiveWeatherProgressMode.TEMPERATURE_RANGE, content.progressMode)
+    }
+
+    @Test
+    fun build_deviceClockBehindServer_hidesFutureDatedCountdown() {
+        // Cihaz saati sunucudan 2 saat geride: geri sayım güvenilmez, gösterilmez.
+        val hours = (0 until 12).map { i -> if (i == 3) hour(i, prob = 70, mm = 1.2, code = 61) else hour(i) }
+        val now = nowAt(LocalDateTime.of(2026, 12, 29, 10, 30))
+        val content = LiveWeatherFormat.build(forecast(hours), "İstanbul", Settings(rainThresholdPercent = 50), now)
+        assertEquals("İstanbul · Parçalı bulutlu · Yağmur bekleniyor", content.title)
+        assertNull(content.rainClock)
+        assertNull(content.rainEtaMinutes)
+        assertEquals("14°", content.shortCriticalText)
+        assertEquals(LiveWeatherProgressMode.TEMPERATURE_RANGE, content.progressMode)
+        assertFalse(content.text.contains("Yağışa"))
+    }
+
+    @Test
+    fun build_veryOldCacheWithoutFutureData_doesNotClaimDry() {
+        // 24 saatten eski önbellekte gelecek saatlik veri yok: "Yağış yok" denmez, sade başlık.
+        val hours = (0 until 12).map { hour(it) }
+        val now = nowAt(LocalDateTime.of(2026, 12, 30, 12, 30))
+        val content = LiveWeatherFormat.build(forecast(hours), "İstanbul", Settings(rainThresholdPercent = 50), now)
+        assertEquals("İstanbul · Parçalı bulutlu", content.title)
+        assertNull(content.rainClock)
+        assertNull(content.rainEtaMinutes)
+        assertEquals(LiveWeatherProgressMode.TEMPERATURE_RANGE, content.progressMode)
+        assertFalse(content.text.contains("Yağmur"))
+        assertFalse(content.text.contains("Yağış"))
+    }
+
+    @Test
+    fun countdownSafe_usesNinetyMinuteSkewBoundaryForBothDirections() {
+        val hours = (0 until 12).map { i -> if (i == 3) hour(i, prob = 70, mm = 1.2, code = 61) else hour(i) }
+        val f = forecast(hours)
+        assertTrue(LiveWeatherFormat.isCountdownSafe(f, anchorNow))
+        assertTrue(LiveWeatherFormat.isCountdownSafe(f, anchorNow + 89 * 60_000L))
+        assertFalse(LiveWeatherFormat.isCountdownSafe(f, anchorNow + 91 * 60_000L))
+        assertTrue(LiveWeatherFormat.isCountdownSafe(f, anchorNow - 89 * 60_000L))
+        assertFalse(LiveWeatherFormat.isCountdownSafe(f, anchorNow - 91 * 60_000L))
+
+        // 89 dk ileri: güvenli, 15:00 yağışına 61 dk (14:00 → 15:00) kalır.
+        val safe = LiveWeatherFormat.findUpcomingRain(f, Settings(rainThresholdPercent = 50), anchorNow + 89 * 60_000L)
+        assertNotNull(safe)
+        assertTrue(safe!!.countdownSafe)
+        assertEquals(61L, safe.minutesUntil)
+
+        // 91 dk ileri: güvenli değil; bilgi yine bulunur ama geri sayım gizlenir.
+        val unsafe = LiveWeatherFormat.findUpcomingRain(f, Settings(rainThresholdPercent = 50), anchorNow + 91 * 60_000L)
+        assertNotNull(unsafe)
+        assertFalse(unsafe!!.countdownSafe)
+        val content = LiveWeatherFormat.build(
+            f, "İstanbul", Settings(rainThresholdPercent = 50), anchorNow + 91 * 60_000L
+        )
+        assertEquals("İstanbul · Parçalı bulutlu · Yağmur bekleniyor", content.title)
+        assertNull(content.rainEtaMinutes)
+        assertEquals(LiveWeatherProgressMode.TEMPERATURE_RANGE, content.progressMode)
+    }
+
+    @Test
+    fun build_extremeDeviceClockValuesDoNotCrashOrFakeCountdown() {
+        val hours = (0 until 12).map { i -> if (i == 3) hour(i, prob = 70, mm = 1.2, code = 61) else hour(i) }
+        for (now in listOf(Long.MIN_VALUE, Long.MAX_VALUE, 0L, -1L)) {
+            val content = LiveWeatherFormat.build(
+                forecast(hours), "İstanbul", Settings(rainThresholdPercent = 50), now
+            )
+            assertNull("now=$now", content.rainClock)
+            assertNull("now=$now", content.rainEtaMinutes)
+            assertEquals(LiveWeatherProgressMode.TEMPERATURE_RANGE, content.progressMode)
+            assertTrue(content.progress in 0..content.progressMax)
+            assertTrue(content.shortCriticalText.length <= 7)
+        }
     }
 }

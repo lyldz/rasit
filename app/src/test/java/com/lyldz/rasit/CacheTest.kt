@@ -17,6 +17,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 
 class CacheTest {
 
@@ -107,6 +110,84 @@ class CacheTest {
         assertFalse(CacheFreshness.isStale(now - CacheFreshness.STALE_MS, now))
         assertTrue(CacheFreshness.isStale(now - CacheFreshness.STALE_MS - 1L, now))
         assertTrue(CacheFreshness.isStale(null, now))
+    }
+
+    @Test
+    fun cacheCodec_validatesVersionAndKeepsLegacyCompatibility() {
+        val cached = CachedWeather(
+            forecast = sampleForecast(555L),
+            airQuality = sampleAir(),
+            fetchedAt = 555L,
+            airQualityFailed = false
+        )
+        val encoded = WeatherCacheCodec.encode(cached)
+        assertEquals(2, WeatherCacheCodec.VERSION)
+        assertTrue(encoded.contains("\"v\":2"))
+        assertEquals(cached, WeatherCacheCodec.decode(encoded))
+
+        // Gelecek / bilinmeyen / bozuk sürüm güvenle reddedilir (null), yanlış şema okunmaz.
+        for (badVersion in listOf("3", "99", "0", "-1", "\"2\"", "2.5", "null")) {
+            val raw = encoded.replaceFirst("\"v\":2", "\"v\":$badVersion")
+            assertNull("Sürüm $badVersion reddedilmeliydi", WeatherCacheCodec.decode(raw))
+        }
+
+        // v1 (mevcut eski şema, aynı alanlar) geriye uyumlu okunur.
+        val v1 = encoded.replaceFirst("\"v\":2", "\"v\":1")
+        assertEquals(cached, WeatherCacheCodec.decode(v1))
+
+        // `v` alanı olmayan en eski kayıtlar v1 kabul edilir.
+        val noVersion = encoded.replaceFirst("\"v\":2,", "")
+        assertFalse(noVersion.contains("\"v\""))
+        assertEquals(cached, WeatherCacheCodec.decode(noVersion))
+    }
+
+    @Test
+    fun cacheCodec_roundTripsPastDaysForecastWithElevenDaysAndTrimsHugeMinutely() {
+        val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm")
+        val dayStart = LocalDate.of(2026, 12, 28)
+        val daily = (0 until 11).map { index ->
+            DailyPoint(
+                date = dayStart.plusDays(index.toLong()).toString(),
+                weatherCode = 61,
+                tempMaxC = 10.0 + index,
+                tempMinC = 2.0 + index,
+                precipitationSumMm = 0.5,
+                precipitationProbabilityMax = 40,
+                sunrise = "2026-12-28T07:30",
+                sunset = "2026-12-28T17:30",
+                uvIndexMax = 1.0,
+                windMaxKmh = 10.0,
+                windGustsMaxKmh = 20.0
+            )
+        }
+        // Dün 00:00'dan başlayan 400 nokta (dün 96 + bugün geçmiş 34 + 270 gelecek).
+        val minuteStart = LocalDateTime.of(2026, 12, 28, 0, 0)
+        val allMinutely = (0 until 400).map { index ->
+            Minutely15Point(minuteStart.plusMinutes(index * 15L).format(fmt), 0.0, 10, 3)
+        }
+        val forecast = sampleForecast(321L).copy(daily = daily, minutely15 = allMinutely)
+        val cached = CachedWeather(forecast = forecast, airQuality = sampleAir(), fetchedAt = 321L)
+
+        val encoded = WeatherCacheCodec.encode(cached)
+        assertTrue(encoded.contains("\"v\":2"))
+        val decoded = requireNotNull(WeatherCacheCodec.decode(encoded))
+        // daily 11 gün (dün + 10) round-trip.
+        assertEquals(11, decoded.forecast.daily.size)
+        assertEquals("2026-12-28", decoded.forecast.daily.first().date)
+        assertEquals("2027-01-07", decoded.forecast.daily.last().date)
+        assertEquals(forecast.daily, decoded.forecast.daily)
+        // minutely_15: current.time = 2026-12-29T08:30 → geçmiş atılır, ilk 48 saat (192) kalır.
+        val minutely = requireNotNull(decoded.forecast.minutely15)
+        assertEquals(Minutely15Point.MAX_STORED_POINTS, minutely.size)
+        assertEquals("2026-12-29T08:30", minutely.first().time)
+        assertEquals("2026-12-31T08:15", minutely.last().time)
+        assertTrue(minutely.all { it.time >= "2026-12-29T08:30" })
+
+        // Eski v1 önbellekteki şişkin liste de okuma sırasında kırpılır.
+        val legacyRaw = encoded.replaceFirst("\"v\":2", "\"v\":1")
+        val legacyDecoded = requireNotNull(WeatherCacheCodec.decode(legacyRaw))
+        assertEquals(Minutely15Point.MAX_STORED_POINTS, legacyDecoded.forecast.minutely15!!.size)
+        assertEquals("2026-12-29T08:30", legacyDecoded.forecast.minutely15!!.first().time)
     }
 
     @Test

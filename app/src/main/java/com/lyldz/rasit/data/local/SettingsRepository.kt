@@ -28,10 +28,12 @@ object PrefKeys {
     val CUSTOM_SERVER_URL = stringPreferencesKey("settings_custom_server_url")
     val GEO_ENABLED = booleanPreferencesKey("settings_geo_enabled")
     val CUSTOM_GEOCODING_URL = stringPreferencesKey("settings_custom_geocoding_url")
+    val GEO_PUBLIC_FALLBACK = booleanPreferencesKey("settings_geo_public_fallback")
     val NOTIFICATIONS_ENABLED = booleanPreferencesKey("settings_notifications_enabled")
     val LIVE_NOTIFICATION_ENABLED = booleanPreferencesKey("settings_live_notification_enabled")
     val RAIN_THRESHOLD = intPreferencesKey("settings_rain_threshold")
     val SEVERE_WEATHER_ENABLED = booleanPreferencesKey("settings_severe_enabled")
+    val ONBOARDING_COMPLETED = booleanPreferencesKey("settings_onboarding_completed")
 
     val SAVED_CITIES = stringPreferencesKey("saved_cities")
     val SELECTED_CITY = stringPreferencesKey("selected_city")
@@ -58,10 +60,12 @@ fun Preferences.toSettings(): Settings = Settings(
     customServerUrl = this.getOrNull(PrefKeys.CUSTOM_SERVER_URL) ?: "",
     geoEnabled = this.getOrNull(PrefKeys.GEO_ENABLED) ?: true,
     customGeocodingUrl = this.getOrNull(PrefKeys.CUSTOM_GEOCODING_URL) ?: "",
+    geoPublicFallback = this.getOrNull(PrefKeys.GEO_PUBLIC_FALLBACK) ?: true,
     notificationsEnabled = this.getOrNull(PrefKeys.NOTIFICATIONS_ENABLED) ?: true,
     liveNotificationEnabled = this.getOrNull(PrefKeys.LIVE_NOTIFICATION_ENABLED) ?: true,
     rainThresholdPercent = (this.getOrNull(PrefKeys.RAIN_THRESHOLD) ?: 50).coerceIn(5, 95),
-    severeWeatherEnabled = this.getOrNull(PrefKeys.SEVERE_WEATHER_ENABLED) ?: true
+    severeWeatherEnabled = this.getOrNull(PrefKeys.SEVERE_WEATHER_ENABLED) ?: true,
+    onboardingCompleted = this.getOrNull(PrefKeys.ONBOARDING_COMPLETED) ?: false
 )
 
 /** Ayar deposu sınırı; testlerde sahte uygulama ile değiştirilebilir. */
@@ -95,10 +99,12 @@ class DataStoreSettingsRepository(private val dataStore: DataStore<Preferences>)
             prefs[PrefKeys.CUSTOM_SERVER_URL] = next.customServerUrl
             prefs[PrefKeys.GEO_ENABLED] = next.geoEnabled
             prefs[PrefKeys.CUSTOM_GEOCODING_URL] = next.customGeocodingUrl
+            prefs[PrefKeys.GEO_PUBLIC_FALLBACK] = next.geoPublicFallback
             prefs[PrefKeys.NOTIFICATIONS_ENABLED] = next.notificationsEnabled
             prefs[PrefKeys.LIVE_NOTIFICATION_ENABLED] = next.liveNotificationEnabled
             prefs[PrefKeys.RAIN_THRESHOLD] = next.rainThresholdPercent.coerceIn(5, 95)
             prefs[PrefKeys.SEVERE_WEATHER_ENABLED] = next.severeWeatherEnabled
+            prefs[PrefKeys.ONBOARDING_COMPLETED] = next.onboardingCompleted
         }
     }
 }

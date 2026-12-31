@@ -40,13 +40,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.lyldz.rasit.data.cities.TurkeyCity
+import com.lyldz.rasit.data.model.CitySummary
 import com.lyldz.rasit.data.model.SavedCity
+import com.lyldz.rasit.data.model.TempUnit
 import com.lyldz.rasit.ui.SearchState
+import com.lyldz.rasit.ui.components.WeatherGlyph
 import com.lyldz.rasit.ui.components.EmptyState
 import com.lyldz.rasit.ui.components.Hairline
 import com.lyldz.rasit.ui.components.IconActionButton
@@ -55,6 +60,9 @@ import com.lyldz.rasit.ui.components.LineIconKind
 import com.lyldz.rasit.ui.components.SecondaryButton
 import com.lyldz.rasit.ui.components.SectionTitle
 import com.lyldz.rasit.ui.theme.LocalRasitPalette
+import com.lyldz.rasit.ui.theme.tnum
+import com.lyldz.rasit.util.Units
+import com.lyldz.rasit.util.WeatherCodes
 
 @Composable
 fun CitiesScreen(
@@ -70,7 +78,12 @@ fun CitiesScreen(
     onMoveCity: (SavedCity, Int) -> Unit,
     onUseLocation: () -> Unit,
     onLocationDenied: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    summaries: Map<String, CitySummary> = emptyMap(),
+    summariesLoading: Boolean = false,
+    summariesError: String? = null,
+    onRefreshSummaries: () -> Unit = {},
+    tempUnit: TempUnit = TempUnit.CELSIUS
 ) {
     val palette = LocalRasitPalette.current
     val context = LocalContext.current
@@ -154,7 +167,7 @@ fun CitiesScreen(
             )
             Spacer(Modifier.height(12.dp))
             SecondaryButton(
-                text = if (locationBusy) "Konum alınıyor..." else "Konumumu kullan",
+                text = if (locationBusy) "Konum bulunuyor…" else "Konumumu kullan",
                 onClick = onLocationClick,
                 enabled = !locationBusy,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
@@ -181,11 +194,16 @@ fun CitiesScreen(
                 SavedCitiesList(
                     cities = cities,
                     selectedCityId = selectedCityId,
+                    summaries = summaries,
+                    summariesLoading = summariesLoading,
+                    summariesError = summariesError,
+                    tempUnit = tempUnit,
                     locationBusy = locationBusy,
                     onSelectCity = onSelectCity,
                     onDeleteCity = onDeleteCity,
                     onMoveCity = onMoveCity,
                     onLocationClick = onLocationClick,
+                    onRefreshSummaries = onRefreshSummaries,
                     modifier = Modifier.fillMaxWidth().weight(1f)
                 )
             }
@@ -209,7 +227,7 @@ private fun SearchResults(
     ) {
         if (search.localResults.isNotEmpty()) {
             item(key = "local-title") {
-                SectionTitle("Türkiye", modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
+                SectionTitle("Türkiye'de", modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
             }
             items(search.localResults, key = { "local:${it.id}" }) { city ->
                 SearchResultRow(
@@ -223,7 +241,7 @@ private fun SearchResults(
         } else {
             item(key = "no-local") {
                 Text(
-                    text = "Türkiye listesinde sonuç yok.",
+                    text = "Türkiye listesinde eşleşme yok.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.muted,
                     modifier = Modifier.padding(vertical = 10.dp)
@@ -235,7 +253,7 @@ private fun SearchResults(
             item(key = "geo-disabled") {
                 Column(modifier = Modifier.padding(top = 8.dp)) {
                     Text(
-                        text = "Yabancı şehir araması kapalı.",
+                        text = "Yurt dışı şehir araması kapalı.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.muted
                     )
@@ -257,7 +275,7 @@ private fun SearchResults(
                     modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    SectionTitle("Yabancı şehirler", modifier = Modifier.weight(1f))
+                    SectionTitle("Yurt dışında", modifier = Modifier.weight(1f))
                     if (search.externalLoading) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
@@ -291,7 +309,7 @@ private fun SearchResults(
             ) {
                 item(key = "external-empty") {
                     Text(
-                        text = "Başka şehir bulunamadı.",
+                        text = "Başka sonuç bulunamadı.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.muted,
                         modifier = Modifier.padding(vertical = 10.dp)
@@ -361,20 +379,25 @@ private fun SearchResultRow(
 private fun SavedCitiesList(
     cities: List<SavedCity>,
     selectedCityId: String?,
+    summaries: Map<String, CitySummary>,
+    summariesLoading: Boolean,
+    summariesError: String?,
+    tempUnit: TempUnit,
     locationBusy: Boolean,
     onSelectCity: (SavedCity) -> Unit,
     onDeleteCity: (SavedCity) -> Unit,
     onMoveCity: (SavedCity, Int) -> Unit,
     onLocationClick: () -> Unit,
+    onRefreshSummaries: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalRasitPalette.current
     if (cities.isEmpty()) {
         Box(modifier = modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             EmptyState(
-                title = "Kayıtlı şehir yok",
-                message = "Şehir arayın veya konumunuzu kullanın.",
-                actionText = if (locationBusy) "Konum alınıyor..." else "Konumumu kullan",
+                title = "Henüz şehir yok",
+                message = "Şehir arayın ya da konumunuzu kullanın.",
+                actionText = if (locationBusy) "Konum bulunuyor…" else "Konumumu kullan",
                 onAction = onLocationClick
             )
         }
@@ -385,12 +408,55 @@ private fun SavedCitiesList(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp)
     ) {
         item(key = "saved-title") {
-            SectionTitle("Kayıtlı şehirler", modifier = Modifier.padding(top = 4.dp, bottom = 4.dp))
+            // Yükleniyor göstergesi başlık satırında: liste yüksekliği/düzeni zıplamaz.
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SectionTitle("Kayıtlı şehirler", modifier = Modifier.weight(1f))
+                if (summariesLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        color = palette.accent,
+                        strokeWidth = 2.dp
+                    )
+                }
+            }
+        }
+        if (summariesError != null) {
+            item(key = "summaries-error") {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = summariesError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.warn,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    TextButton(
+                        onClick = onRefreshSummaries,
+                        enabled = !summariesLoading,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = "Yenile",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (summariesLoading) palette.muted else palette.accent
+                        )
+                    }
+                }
+            }
         }
         itemsIndexed(cities, key = { _, city -> city.id }) { index, city ->
             SavedCityRow(
                 city = city,
                 selected = city.id == selectedCityId,
+                summary = summaries[city.id],
+                tempUnit = tempUnit,
                 canMoveUp = index > 0,
                 canMoveDown = index < cities.lastIndex,
                 onClick = { onSelectCity(city) },
@@ -407,6 +473,8 @@ private fun SavedCitiesList(
 private fun SavedCityRow(
     city: SavedCity,
     selected: Boolean,
+    summary: CitySummary?,
+    tempUnit: TempUnit,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     onClick: () -> Unit,
@@ -416,6 +484,12 @@ private fun SavedCityRow(
 ) {
     val palette = LocalRasitPalette.current
     val shape = RoundedCornerShape(10.dp)
+    val rowDescription = CityRowFormatting.contentDescription(
+        city = city,
+        selected = selected,
+        summary = summary,
+        tempUnit = tempUnit
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -426,7 +500,8 @@ private fun SavedCityRow(
                 if (selected) Modifier.border(1.dp, palette.accent, shape).background(palette.surface)
                 else Modifier.background(Color.Transparent)
             )
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button, onClickLabel = "Şehri seç", onClick = onClick)
+            .semantics(mergeDescendants = true) { contentDescription = rowDescription }
             .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -463,6 +538,8 @@ private fun SavedCityRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
+        Spacer(Modifier.width(6.dp))
+        CitySummaryBlock(summary = summary, tempUnit = tempUnit)
         IconActionButton(
             kind = LineIconKind.UP,
             contentDescription = "${city.name} şehrini yukarı taşı",
@@ -483,5 +560,102 @@ private fun SavedCityRow(
             onClick = onDelete,
             tint = palette.muted
         )
+    }
+}
+
+/** Sağ blok: hava ikonu + sıcaklık (titleMedium `tnum`) + altında en yüksek/en düşük veya yağış olasılığı. */
+@Composable
+private fun CitySummaryBlock(summary: CitySummary?, tempUnit: TempUnit) {
+    val palette = LocalRasitPalette.current
+    val tempText = Units.formatTemp(summary?.temperatureC, tempUnit)
+    val secondary = CityRowFormatting.secondary(summary, tempUnit)
+    Column(
+        modifier = Modifier.widthIn(min = 44.dp, max = 92.dp),
+        horizontalAlignment = Alignment.End
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (summary?.weatherCode != null) {
+                WeatherGlyph(
+                    kind = WeatherCodes.glyph(summary.weatherCode, summary.isDay),
+                    modifier = Modifier.size(26.dp),
+                    tint = palette.text,
+                    accent = palette.accent
+                )
+                Spacer(Modifier.width(4.dp))
+            }
+            Text(
+                text = tempText,
+                style = MaterialTheme.typography.titleMedium.tnum().copy(fontWeight = FontWeight.SemiBold),
+                color = if (summary?.temperatureC != null) palette.text else palette.muted,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (secondary != null) {
+            Text(
+                text = secondary.text,
+                style = MaterialTheme.typography.labelSmall.tnum(),
+                color = if (secondary.highlight) palette.accent else palette.muted,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * Şehir satırının sağ blok ikincil metni ve erişilebilirlik etiketi için saf biçimlendirme.
+ * Compose'dan bağımsız olduğu için birim testleriyle doğrulanır (bkz. CitiesViewModelTest).
+ */
+internal data class CitySummarySecondary(val text: String, val highlight: Boolean)
+
+internal object CityRowFormatting {
+    /** Yağış olasılığı bu eşiği aşarsa "%60" öne çıkar; değilse (varsa) "en yüksek / en düşük". */
+    const val PRECIPITATION_HIGHLIGHT_PERCENT = 50
+
+    fun secondary(summary: CitySummary?, tempUnit: TempUnit): CitySummarySecondary? {
+        if (summary == null) return null
+        val probability = summary.precipitationProbabilityMax
+        if (probability != null && probability >= PRECIPITATION_HIGHLIGHT_PERCENT) {
+            return CitySummarySecondary("%$probability", highlight = true)
+        }
+        if (summary.tempMaxC != null || summary.tempMinC != null) {
+            val max = Units.formatTemp(summary.tempMaxC, tempUnit)
+            val min = Units.formatTemp(summary.tempMinC, tempUnit)
+            return CitySummarySecondary("$max / $min", highlight = false)
+        }
+        if (probability != null) return CitySummarySecondary("%$probability", highlight = true)
+        return null
+    }
+
+    /**
+     * Satırın ekran okuyucu metni: "İstanbul, 7°, en düşük 5°, en yüksek 10°, yağış olasılığı %60,
+     * Türkiye, Seçili". Veri yoksa sıcaklık "—" yerine açık ifadeyle okunur.
+     */
+    fun contentDescription(
+        city: SavedCity,
+        selected: Boolean,
+        summary: CitySummary?,
+        tempUnit: TempUnit
+    ): String {
+        val parts = ArrayList<String>(8)
+        parts += city.name
+        if (summary?.temperatureC != null) {
+            parts += Units.formatTemp(summary.temperatureC, tempUnit)
+        } else {
+            parts += "sıcaklık verisi yok"
+        }
+        if (summary != null) {
+            if (summary.tempMinC != null || summary.tempMaxC != null) {
+                parts += "en düşük ${Units.formatTemp(summary.tempMinC, tempUnit)}"
+                parts += "en yüksek ${Units.formatTemp(summary.tempMaxC, tempUnit)}"
+            }
+            summary.precipitationProbabilityMax?.let { parts += "yağış olasılığı %$it" }
+        }
+        if (city.displayRegion.isNotBlank()) parts += city.displayRegion
+        if (selected) parts += "Seçili"
+        return parts.joinToString(", ")
     }
 }

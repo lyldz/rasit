@@ -19,7 +19,10 @@ import com.lyldz.rasit.di.AppContainer
 import com.lyldz.rasit.util.Coordinates
 import com.lyldz.rasit.widget.WidgetUpdater
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +31,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 data class HomeState(
@@ -50,7 +54,12 @@ class HomeViewModel(
     private val notificationHelper: NotificationHelper,
     private val widgetUpdater: WidgetUpdater,
     private val locationProvider: LocationProvider,
-    private val cityCatalog: CityCatalog
+    private val cityCatalog: CityCatalog,
+    /**
+     * Canlı saat kaynağı; yalnız testlerde sanal zaman enjekte etmek için verilir.
+     * `null` (üretim) → 60 sn'de bir `System.currentTimeMillis()` tikleyen coroutine.
+     */
+    clockTicker: Flow<Long>? = null
 ) : ViewModel() {
 
     val settings: StateFlow<Settings> = settingsRepository.settings
@@ -66,15 +75,35 @@ class HomeViewModel(
     val home: StateFlow<HomeState> = _home.asStateFlow()
 
     /**
+     * Tüm kayıtlı şehirlerin son bilinen önbelleği (çoklu şehir pager'ının seçili olmayan
+     * sayfaları için). `cities` değişince diskten tazelenir; başarılı/önbellekli her
+     * yenilemede ilgili kayıt güncellenir, silinen şehirlerin kayıtları temizlenir.
+     */
+    private val _cityCaches = MutableStateFlow<Map<String, CachedWeather>>(emptyMap())
+    val cityCaches: StateFlow<Map<String, CachedWeather>> = _cityCaches.asStateFlow()
+
+    /**
+     * Canlı saat: 60 sn'de bir güncellenir. `rainSignal` bu saatle yeniden hesaplanır ki
+     * Radar bağlam satırı ("Tahmin: ...") önbellekteki `current.time`'a demirli kalmasın.
+     * Ticker bilinçli olarak `Dispatchers.Default` üzerinde çalışır; testlerin sanal
+     * zamanını (`advanceUntilIdle`) sonsuz döngüye sokmaz, `viewModelScope` iptaliyle durur.
+     */
+    private val nowTicker = MutableStateFlow(System.currentTimeMillis())
+
+    /**
      * Seçili şehrin önbellekteki tahmininden Issue #9 ortak `RainSignal` sonucu.
      * Radar ekranındaki "Tahmin: ..." bağlam satırı bu akışı okur; veri yoksa null.
      */
-    val rainSignal: StateFlow<RainSignal?> = combine(home, settings) { homeState, currentSettings ->
+    val rainSignal: StateFlow<RainSignal?> = combine(
+        home,
+        settings,
+        nowTicker
+    ) { homeState, currentSettings, now ->
         val forecast = homeState.cached?.forecast ?: return@combine null
         RainSignal.compute(
             forecast = forecast,
             settings = currentSettings,
-            now = System.currentTimeMillis(),
+            now = now,
             cityName = homeState.city?.name.orEmpty()
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -94,6 +123,19 @@ class HomeViewModel(
     private var lastSettings = Settings()
 
     init {
+        if (clockTicker != null) {
+            viewModelScope.launch { clockTicker.collect { nowTicker.value = it } }
+        } else {
+            viewModelScope.launch(Dispatchers.Default) {
+                while (isActive) {
+                    delay(CLOCK_TICK_MS)
+                    nowTicker.value = System.currentTimeMillis()
+                }
+            }
+        }
+        viewModelScope.launch {
+            cityRepository.cities.collect { list -> syncCityCaches(list) }
+        }
         viewModelScope.launch {
             settingsRepository.settings.collect { current ->
                 val relevantChange = settingsInitialized && (
@@ -140,6 +182,9 @@ class HomeViewModel(
 
     private fun loadCity(city: SavedCity) {
         refreshJob?.cancel()
+        // P1-01: şehir değişiminde eski şehrin canlı bildirimi ekranda kalmasın. Yeni şehrin
+        // önbelleği varsa aşağıda hemen yenisi gösterilir; yoksa başarılı yenilemeye kadar boş kalır.
+        notificationHelper.cancelLiveWeather()
         _home.value = HomeState(
             city = city,
             cached = null,
@@ -149,6 +194,7 @@ class HomeViewModel(
         )
         refreshJob = viewModelScope.launch {
             val cached = weatherRepository.loadCached(city.id)
+            if (cached != null) cacheEntry(city.id, cached)
             if (selectedCity?.id != city.id) return@launch
             if (cached != null) {
                 _home.update { it.copy(cached = cached, isLoading = false) }
@@ -165,6 +211,7 @@ class HomeViewModel(
     private suspend fun refreshCity(city: SavedCity) {
         val settingsNow = settingsRepository.settings.first()
         val outcome = weatherRepository.refresh(city, settingsNow)
+        outcome.cached?.let { fresh -> cacheEntry(city.id, fresh) }
         val active = selectedCity
         if (active?.id != city.id || active.latitude != city.latitude || active.longitude != city.longitude) return
         val current = _home.value
@@ -183,6 +230,54 @@ class HomeViewModel(
                 cityName = city.name,
                 settings = settingsNow
             )
+        } else if (outcome.error != null && cached == null) {
+            // P1-01: gösterilecek veri yokken eski/başka şehrin canlı bildirimi kalmasın.
+            notificationHelper.cancelLiveWeather()
+        }
+    }
+
+    /**
+     * Şehir listesi değiştiğinde (ekleme/silme/sıralama) pager önbelleklerini diskten
+     * tazeler: silinen id'ler haritadan düşer, mevcutların en güncel kaydı korunur.
+     */
+    private suspend fun syncCityCaches(list: List<SavedCity>) {
+        val ids = list.map { it.id }.toSet()
+        _cityCaches.update { current -> current.filterKeys { it in ids } }
+        for (city in list) {
+            val cached = try {
+                weatherRepository.loadCached(city.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            // İlk açılışta `cities` StateFlow'u bu koleksiyondan bir tık geride olabilir;
+            // `cacheEntry`'nin şehir listesi kapısı ilk pager önbelleklerini düşürmesin.
+            // Silinen şehirler yukarıdaki `ids` filtresiyle zaten haritadan çıkarıldı.
+            _cityCaches.update { current ->
+                val existing = current[city.id]
+                if (existing == null || cached.fetchedAt >= existing.fetchedAt) {
+                    current + (city.id to cached)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    /**
+     * [cityId] için önbellek haritasını günceller. Silinmiş bir şehir için geç gelen
+     * yenileme yanıtı haritaya geri yazılmaz; daha eski kayıt daha yenisini ezmez.
+     */
+    private fun cacheEntry(cityId: String, cached: CachedWeather) {
+        if (cities.value.none { it.id == cityId }) return
+        _cityCaches.update { current ->
+            val existing = current[cityId]
+            if (existing == null || cached.fetchedAt >= existing.fetchedAt) {
+                current + (cityId to cached)
+            } else {
+                current
+            }
         }
     }
 
@@ -192,9 +287,9 @@ class HomeViewModel(
         val cached = _home.value.cached
         val currentSettings = settings.value
         if (city == null || cached == null) {
-            if (!currentSettings.liveNotificationEnabled) {
-                notificationHelper.cancelLiveWeather()
-            }
+            // P1-01: gösterilecek şehir/önbellek yoksa eski canlı bildirim (varsa) her
+            // durumda temizlenir; yalnız kapatma ayarında değil.
+            notificationHelper.cancelLiveWeather()
             return
         }
         notificationHelper.showLiveWeather(
@@ -292,6 +387,7 @@ class HomeViewModel(
 
     companion object {
         const val GPS_CITY_ID = "gps"
+        const val CLOCK_TICK_MS: Long = 60_000L
     }
 }
 

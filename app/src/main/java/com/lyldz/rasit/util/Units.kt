@@ -92,8 +92,18 @@ object Units {
     fun formatConcentration(value: Double?): String =
         if (value == null || !value.isFinite()) "—" else "${formatNumber(value, 1)} µg/m³"
 
-    fun formatPollen(value: Double?): String =
-        if (value == null || !value.isFinite()) "—" else "${formatNumber(value, 0)} tane/m³"
+    /**
+     * Polen derişimi: "12 tane/m³", "3,2 tane/m³". 0,05–9,95 arası değerler tek ondalıkla
+     * yazılır; böylece 0,4 gibi küçük bir ölçüm "0 tane/m³" diye yanlış sıfırlanmaz.
+     * Tam sıfır (-0,0 dahil) korunur: "0 tane/m³" (mevcut sözleşme testi).
+     */
+    fun formatPollen(value: Double?): String {
+        if (value == null || !value.isFinite()) return "—"
+        if (value == 0.0) return "0 tane/m³"
+        val magnitude = kotlin.math.abs(value)
+        val decimals = if (magnitude < 10.0) 1 else 0
+        return "${formatNumber(value, decimals)} tane/m³"
+    }
 
     /** Süreyi "9 sa 15 dk" biçiminde yazar; geçersiz/negatif sürede "—" döner. */
     fun formatDayLength(minutes: Int?): String {

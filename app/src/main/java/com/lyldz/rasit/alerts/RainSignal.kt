@@ -51,7 +51,13 @@ data class RainSignal(
     val rainType: String,
     val thresholdPercent: Int,
     val meetsThreshold: Boolean?,
-    val isRainExpected: Boolean
+    val isRainExpected: Boolean,
+    /** Penceredeki en yoğun noktanın zamanı (en yüksek mm; yoksa en şiddetli yağış kodu). */
+    val peakTime: String? = null,
+    /** En yoğun noktadaki yağış miktarı; 0 veya eksikse `null`. */
+    val peakPrecipitationMm: Double? = null,
+    /** En yoğun noktanın hava kodu (varsa). */
+    val peakWeatherCode: Int? = null
 ) {
     /** Olasılık veya miktar saatlik tahminden mi geliyor? */
     val usesHourlyFallback: Boolean
@@ -167,6 +173,13 @@ data class RainSignal(
             val code = startPoint?.code
                 ?: points.firstOrNull { isRainWeatherCode(it.code) }?.code
                 ?: points.firstNotNullOfOrNull { it.code }
+            // "En kötü" nokta: en yüksek ölçülebilir mm; hiç mm yoksa en şiddetli yağış kodu.
+            val peakPoint = points
+                .filter { (it.mm ?: 0.0) > 0.0 }
+                .maxByOrNull { it.mm ?: 0.0 }
+                ?: points
+                    .filter { isRainWeatherCode(it.code) }
+                    .maxByOrNull { rainSeverityRank(it.code) }
             val hasRainEvidence = (totalMm != null && totalMm > 0.0) ||
                 points.any { isRainWeatherCode(it.code) }
             val meetsThreshold = probability?.let { it >= threshold }
@@ -192,7 +205,10 @@ data class RainSignal(
                 rainType = rainType(code),
                 thresholdPercent = threshold,
                 meetsThreshold = meetsThreshold,
-                isRainExpected = rainExpected
+                isRainExpected = rainExpected,
+                peakTime = peakPoint?.timeRaw,
+                peakPrecipitationMm = peakPoint?.mm?.takeIf { it.isFinite() && it > 0.0 },
+                peakWeatherCode = peakPoint?.code
             )
         }
 
@@ -248,6 +264,21 @@ data class RainSignal(
             code in 51..55 -> "çisenti"
             isRainWeatherCode(code) -> "yağmur"
             else -> "yağış"
+        }
+
+        /** Bir hava kodunun insan okunur yağış türü ("yağmur", "kar", "sağanak"...). */
+        fun rainTypeFor(code: Int?): String = rainType(code)
+
+        /** En kötü noktayı seçmek için kod şiddet sıralaması (büyük = daha şiddetli). */
+        private fun rainSeverityRank(code: Int?): Int = when {
+            code == null -> 0
+            WeatherCodes.isThunderstorm(code) -> 6
+            WeatherCodes.isFreezingRain(code) -> 5
+            WeatherCodes.isHeavySnow(code) -> 4
+            WeatherCodes.isHeavyRain(code) || code == 63 -> 4
+            code == 80 || code == 81 -> 3
+            isRainWeatherCode(code) -> 2
+            else -> 0
         }
 
         private fun parseTime(raw: String?): LocalDateTime? {

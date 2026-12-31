@@ -106,13 +106,13 @@ fun UpdateSection(
                     strokeWidth = 2.dp
                 )
                 Text(
-                    text = "Güncellemeler denetleniyor...",
+                    text = "Güncellemeler kontrol ediliyor…",
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.muted
                 )
             }
             UpdateUiState.UpToDate -> Text(
-                text = "Uygulama güncel.",
+                text = "Rasıt güncel.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.accent
             )
@@ -141,7 +141,7 @@ fun UpdateSection(
                 if (installPermissionRequested && !canInstall) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Kurulum izni gerekli: açılan ekranda bu kaynak için uygulama yükleme iznini açıp geri dönün.",
+                        text = "Kurulum için izin gerekiyor: açılan ekranda 'Bu kaynağa izin ver'i açıp geri dönün.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.warn
                     )
@@ -205,14 +205,14 @@ fun UpdateSection(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "Kuruluma hazır. Yeniden indirmeniz gerekmez; kurulumdan vazgeçip dönseniz bile buradan tekrar açabilirsiniz.",
+                    text = "İndirme tamam. Kurulum ekranını istediğiniz zaman buradan yeniden açabilirsiniz.",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.muted
                 )
                 if (installPermissionRequested && !canInstall) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Kurulum izni gerekli: açılan ekranda bu kaynak için uygulama yükleme iznini açıp geri dönün.",
+                        text = "Kurulum için izin gerekiyor: açılan ekranda 'Bu kaynağa izin ver'i açıp geri dönün.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.warn
                     )
@@ -284,7 +284,7 @@ fun UpdateSection(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Denetim yalnızca lyldz/rasit GitHub Releases üzerinden yapılır; cihaz bilgisi gönderilmez. İndirilen APK'lar SHA-256 (varsa), paket adı, sürüm ve imza doğrulamasından geçer.",
+            text = "Güncellemeler GitHub'daki Rasıt sürümlerinden denetlenir; cihaz bilgisi gönderilmez. İndirilen dosya kurulmadan önce doğrulanır.",
             style = MaterialTheme.typography.bodySmall,
             color = palette.muted
         )

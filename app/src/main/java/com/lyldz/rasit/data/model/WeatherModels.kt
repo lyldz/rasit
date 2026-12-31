@@ -35,6 +35,19 @@ sealed class WeatherError(val message: String) {
     data object Location : WeatherError(
         "Konum alınamadı. Şehri listeden seçebilirsiniz."
     )
+
+    /** Sunucu zamanında yanıt vermedi (soğuk kendi sunucu / yavaş ağ). */
+    data object Timeout : WeatherError(
+        "Sunucu zamanında yanıt vermedi. Kendi sunucunuzu kullanıyorsanız ilk yanıt 1–2 dakika sürebilir; tekrar deneyin."
+    )
+
+    /**
+     * Kendi sunucu adresi çözümlenemedi / bağlantı kurulamadı. Genel "internet yok"
+     * mesajından ayrıdır; Tailscale kapalı olabilir.
+     */
+    data object CustomServerUnreachable : WeatherError(
+        "Kendi sunucunuza ulaşılamadı. Tailscale bağlı mı ve sunucu adresi doğru mu? Tekrar deneyin."
+    )
 }
 
 class WeatherException(val error: WeatherError) : Exception(error.message)
@@ -90,6 +103,36 @@ data class Minutely15Point(
     companion object {
         private val PROBABILITY_RANGE = 0..100
         private val WEATHER_CODE_RANGE = 0..99
+
+        /**
+         * Önbellekte/CPU'da tutulacak en fazla 15 dakikalık nokta sayısı (48 saat).
+         * `past_days=1` ile yanıt dün 00:00'dan başlasa da yalnız `current.time` anından
+         * itibaren ilk 48 saat saklanır; geçmiş noktalar zaten hiçbir tüketici tarafından
+         * kullanılmaz ([com.lyldz.rasit.alerts.RainSignal] 2 saat, `LiveWeather` 6 saat ileri bakar).
+         */
+        const val MAX_STORED_POINTS = 192
+
+        /**
+         * [points] listesini [anchorTime] (`current.time`) anından itibaren en fazla
+         * [MAX_STORED_POINTS] noktaya kırpar. [anchorTime] boş/geçersizse ilk
+         * [MAX_STORED_POINTS] geçerli nokta korunur. Sıra korunur.
+         */
+        fun trimFrom(points: List<Minutely15Point>, anchorTime: String?): List<Minutely15Point> {
+            if (points.isEmpty()) return emptyList()
+            val anchor = anchorTime?.trim()?.takeIf { it.isNotBlank() }
+                ?.let { runCatching { LocalDateTime.parse(it, DateTimeFormatter.ISO_LOCAL_DATE_TIME) }.getOrNull() }
+            val filtered = if (anchor == null) {
+                points
+            } else {
+                points.filter { point ->
+                    val time = runCatching {
+                        LocalDateTime.parse(point.time, DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+                    }.getOrNull()
+                    time != null && !time.isBefore(anchor)
+                }
+            }
+            return if (filtered.size <= MAX_STORED_POINTS) filtered else filtered.take(MAX_STORED_POINTS)
+        }
 
         /** Geçerli, takvim tutarlı yerel ISO tarih-saat mi? */
         fun isValidMinutelyTime(time: String): Boolean {
@@ -193,10 +236,39 @@ data class CachedWeather(
     val airQualityFailed: Boolean = false
 )
 
+/**
+ * Şehirler ekranındaki kayıtlı şehir satırı için tek batch yanıttan çıkarılan hafif özet.
+ * Tüm alanlar isteğe bağlıdır; kısmi/eksik veride ilgili alan `null` kalır ve UI "—" gösterir.
+ */
+data class CitySummary(
+    val temperatureC: Double?,
+    val weatherCode: Int?,
+    val isDay: Boolean,
+    val tempMaxC: Double?,
+    val tempMinC: Double?,
+    val precipitationProbabilityMax: Int? = null,
+    val fetchedAt: Long
+)
+
 /** Hava durumu veri kaynağı sözleşmesi. İleride MET Norway veya başka bir kaynak eklenebilir. */
 interface WeatherDataSource {
     suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast
     suspend fun fetchAirQuality(latitude: Double, longitude: Double): AirQuality
+}
+
+/**
+ * Şehirler listesi için çoklu koordinatlı tek istekte hafif özet çeken veri kaynağı.
+ * [WeatherDataSource] arayüzünü değiştirmeden eklenir; desteklemeyen kaynaklar bu arayüzü
+ * uygulamaz ve repository boş sonuç döner.
+ */
+interface CitySummaryDataSource {
+    /** İstenen şehirlerle aynı sırada, aynı uzunlukta özet listesi; eksik/geçersiz öğe `null`. */
+    suspend fun fetchCitySummaries(cities: List<SavedCity>): List<CitySummary?>
+
+    companion object {
+        /** Tek istekte güvenli en fazla şehir sayısı (URL uzunluğu ve yanıt boyutu sınırı). */
+        const val MAX_BATCH_SIZE = 25
+    }
 }
 
 /** Yabancı / ek şehir araması için ayrı coğrafi kodlama sözleşmesi. */
@@ -215,7 +287,7 @@ data class SavedCity(
 ) {
     val displayRegion: String
         get() = when {
-            isGps && region.isNotBlank() -> "Yakın: $region"
+            isGps && region.isNotBlank() -> region.removeSuffix(", Türkiye")
             region.isBlank() -> country
             else -> region
         }

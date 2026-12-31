@@ -8,8 +8,12 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.lyldz.rasit.alerts.AlertKind
+import com.lyldz.rasit.alerts.AlertRecord
 import com.lyldz.rasit.alerts.AlertState
+import com.lyldz.rasit.alerts.DataStoreAlertStateStore
 import com.lyldz.rasit.alerts.WeatherAlertEvaluator
+import com.lyldz.rasit.alerts.decodeCityAlertRecords
+import com.lyldz.rasit.alerts.encodeCityAlertRecords
 import com.lyldz.rasit.data.UpdateInfo
 import com.lyldz.rasit.data.Updater
 import com.lyldz.rasit.data.cache.CacheFreshness
@@ -18,7 +22,9 @@ import com.lyldz.rasit.data.cache.DataStoreWeatherCacheStore
 import com.lyldz.rasit.data.cities.TurkeyCity
 import com.lyldz.rasit.data.geocoding.GeocodingParser
 import com.lyldz.rasit.data.local.CityCodec
+import com.lyldz.rasit.data.local.PrefKeys
 import com.lyldz.rasit.data.local.toSettings
+import com.lyldz.rasit.data.location.LocationProviderPolicy
 import com.lyldz.rasit.data.model.AirQuality
 import com.lyldz.rasit.data.model.CachedWeather
 import com.lyldz.rasit.data.model.CurrentWeather
@@ -231,6 +237,74 @@ class TearIntegrityTest {
             cityName = "İstanbul"
         )
         assertTrue(alerts.any { it.kind == AlertKind.RAIN })
+    }
+
+    @Test
+    fun alertStateStore_persistsPerCityRecordsAndLegacyKeysStillLoad() = runBlocking {
+        val now = 1_800_000_000_000L
+        val base = forecast(
+            currentTime = "2026-12-29T08:30",
+            hourly = listOf(hourly("2026-12-29T09:00"))
+        )
+        val settings = Settings(rainThresholdPercent = 50)
+
+        // Şehir bazlı kayıt diske yazılıp geri okunur; cooldown aynı şehirde korunur.
+        val store = DataStoreAlertStateStore(InMemoryPrefsDataStore())
+        val alerts = WeatherAlertEvaluator.evaluate(base, settings, AlertState(), now, "İstanbul", "tr:34")
+        assertEquals(1, alerts.count { it.kind == AlertKind.RAIN })
+        val advanced = WeatherAlertEvaluator.advanceState(AlertState(), alerts, now)
+        store.save(advanced)
+
+        val loaded = store.load()
+        assertEquals(now, loaded.lastRainAt)
+        assertEquals("rain:tr:34:2026-12-29T09", loaded.lastRainSignature)
+        assertEquals("rain:tr:34:2026-12-29T09", loaded.rainByCity["tr:34"]?.signature)
+        assertEquals(now, loaded.rainByCity["tr:34"]?.at)
+        assertTrue(loaded.severeByCity.isEmpty())
+
+        assertTrue(
+            WeatherAlertEvaluator.evaluate(base, settings, loaded, now + 1000L, "İstanbul", "tr:34").isEmpty()
+        )
+        assertEquals(
+            1,
+            WeatherAlertEvaluator.evaluate(base, settings, loaded, now + 1000L, "Ankara", "tr:06")
+                .count { it.kind == AlertKind.RAIN }
+        )
+
+        // Eski sürümden kalan yalnız ALERT_LAST_* kayıtları da okunur (şehir bilgisi yok).
+        val legacyPrefs = InMemoryPrefsDataStore()
+        legacyPrefs.updateData {
+            preferencesOf(
+                PrefKeys.ALERT_LAST_RAIN_AT to (now - 4L * 60L * 60L * 1000L).toString(),
+                PrefKeys.ALERT_LAST_RAIN_SIG to "rain:2026-12-29T09"
+            )
+        }
+        val legacyLoaded = DataStoreAlertStateStore(legacyPrefs).load()
+        assertEquals(now - 4L * 60L * 60L * 1000L, legacyLoaded.lastRainAt)
+        assertEquals("rain:2026-12-29T09", legacyLoaded.lastRainSignature)
+        assertTrue(legacyLoaded.rainByCity.isEmpty())
+        // Eski biçim aynı olay imzası (olay anahtarı) geriye uyumlu susturulur.
+        assertTrue(
+            WeatherAlertEvaluator.evaluate(base, settings, legacyLoaded, now, "İstanbul").none { it.kind == AlertKind.RAIN }
+        )
+    }
+
+    @Test
+    fun alertStateCodec_roundTripsAndSkipsCorruptEntries() {
+        val records = mapOf(
+            "tr:34" to AlertRecord(at = 1_800_000_000_000L, signature = "rain:tr:34:2026-12-29T09"),
+            "İstanbul" to AlertRecord(at = 42L, signature = null),
+            "Ankara" to AlertRecord(at = 0L, signature = "severe:Ankara:2026-12-29T10")
+        )
+        val encoded = encodeCityAlertRecords(records)
+        assertEquals(records, decodeCityAlertRecords(encoded))
+        assertEquals("", encodeCityAlertRecords(emptyMap()))
+        assertEquals(emptyMap<String, AlertRecord>(), decodeCityAlertRecords(null))
+        assertEquals(emptyMap<String, AlertRecord>(), decodeCityAlertRecords("   "))
+        // Bozuk/eksik parçalar atlanır; geçerli kayıtlar korunur.
+        val mixed = "$encoded;bozuk;%.%%.5;abc.def.xyz;onlytwo.1"
+        val decoded = decodeCityAlertRecords(mixed)
+        assertEquals(records, decoded)
     }
 
     @Test
@@ -498,5 +572,41 @@ class TearIntegrityTest {
         val cached = repository.loadCached("c1")
         assertEquals(2.0, cached!!.forecast.current.temperatureC, 0.0)
         assertEquals(setOf(1, 2), outcomes.keys)
+    }
+
+    @Test
+    fun locationPolicy_prefersFusedAndGpsBeforeNetworkAndSharesBudget() {
+        // P2-13: taze konumda NETWORK tek başına denenmez; FUSED → GPS → NETWORK önceliği.
+        assertEquals(
+            listOf("fused", "gps", "network"),
+            LocationProviderPolicy.FRESH_PROVIDER_PRIORITY
+        )
+        assertEquals(
+            listOf("fused", "gps", "network", "passive"),
+            LocationProviderPolicy.LAST_KNOWN_PROVIDER_PRIORITY
+        )
+        assertEquals(
+            listOf("fused", "gps", "network"),
+            LocationProviderPolicy.enabledFreshProviders { true }
+        )
+        assertEquals(
+            listOf("gps", "network"),
+            LocationProviderPolicy.enabledFreshProviders { it != "fused" }
+        )
+        // Yalnız NETWORK açıksa bile liste ağ sağlayıcısıyla sınırlı kalır (fallback yine son bilinen).
+        assertEquals(
+            listOf("network"),
+            LocationProviderPolicy.enabledFreshProviders { it == "network" }
+        )
+        assertTrue(LocationProviderPolicy.enabledFreshProviders { false }.isEmpty())
+
+        // 10 sn toplam bütçe sağlayıcılara paylaştırılır; hiçbir dilim kalan süreyi aşmaz.
+        assertEquals(3_333L, LocationProviderPolicy.sliceTimeoutMs(10_000L, 3))
+        assertEquals(5_000L, LocationProviderPolicy.sliceTimeoutMs(10_000L, 2))
+        assertEquals(10_000L, LocationProviderPolicy.sliceTimeoutMs(10_000L, 1))
+        assertEquals(1_000L, LocationProviderPolicy.sliceTimeoutMs(1_000L, 3))
+        assertEquals(0L, LocationProviderPolicy.sliceTimeoutMs(0L, 2))
+        assertEquals(10_000L, LocationProviderPolicy.LOCATION_TIMEOUT_MS)
+        assertEquals(5L * 60L * 1000L, LocationProviderPolicy.RECENT_LOCATION_MS)
     }
 }

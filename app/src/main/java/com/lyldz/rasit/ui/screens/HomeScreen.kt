@@ -1,9 +1,14 @@
 package com.lyldz.rasit.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -35,8 +40,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
@@ -45,48 +53,63 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.lyldz.rasit.BuildConfig
+import com.lyldz.rasit.alerts.BannerDecision
+import com.lyldz.rasit.alerts.WeatherAlertEvaluator
 import com.lyldz.rasit.data.cache.CacheFreshness
 import com.lyldz.rasit.data.model.AirQuality
 import com.lyldz.rasit.data.model.CachedWeather
 import com.lyldz.rasit.data.model.DailyPoint
-import com.lyldz.rasit.data.model.ForecastModel
 import com.lyldz.rasit.data.model.Forecast
 import com.lyldz.rasit.data.model.HourlyPoint
 import com.lyldz.rasit.data.model.SavedCity
+import com.lyldz.rasit.data.model.ServerPreset
 import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.weather.ForecastSelector
 import com.lyldz.rasit.ui.HomeState
 import com.lyldz.rasit.ui.RasitNote
 import com.lyldz.rasit.ui.RasitNoteEngine
 import com.lyldz.rasit.ui.RasitNoteKind
+import com.lyldz.rasit.ui.components.AirQualityCard
+import com.lyldz.rasit.ui.components.AirQualitySheet
+import com.lyldz.rasit.ui.components.BannerAction
 import com.lyldz.rasit.ui.components.EmptyState
 import com.lyldz.rasit.ui.components.ErrorState
 import com.lyldz.rasit.ui.components.Hairline
@@ -99,10 +122,13 @@ import com.lyldz.rasit.ui.components.MetricDetailSheet
 import com.lyldz.rasit.ui.components.MetricDetailTarget
 import com.lyldz.rasit.ui.components.MetricKind
 import com.lyldz.rasit.ui.components.PrimaryButton
-import com.lyldz.rasit.ui.components.SectionTitle
 import com.lyldz.rasit.ui.components.SunArc
 import com.lyldz.rasit.ui.components.UvScaleBar
+import com.lyldz.rasit.ui.components.WeatherAlertsSheet
+import com.lyldz.rasit.ui.components.WeatherBanner
 import com.lyldz.rasit.ui.components.WeatherGlyph
+import com.lyldz.rasit.ui.components.bannerActionFor
+import com.lyldz.rasit.ui.components.visibleNotesAfterBanner
 import com.lyldz.rasit.ui.theme.LocalRasitPalette
 import com.lyldz.rasit.ui.theme.LocalReducedMotion
 import com.lyldz.rasit.ui.theme.rememberChartSelection
@@ -115,7 +141,33 @@ import com.lyldz.rasit.util.TimeFormat
 import com.lyldz.rasit.util.Units
 import com.lyldz.rasit.util.WeatherCodes
 import com.lyldz.rasit.util.WeatherInsights
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
+/** Canlı saat tick aralığı (ms): bayatlık, SunArc, şerit "now"u ve "Şimdi" etiketi. */
+private const val HOME_NOW_TICK_MS: Long = 30_000L
+
+/** Bölümler arası dikey ritim (dp). */
+private const val HOME_SECTION_GAP_DP: Int = 20
+
+/** Pager yerleşmesinden sonra seçim isteği için kısa debounce (ms). */
+private const val SETTLED_SELECT_DEBOUNCE_MS: Long = 120L
+
+/**
+ * Ana Sayfa ekranı: hero, tek dinamik satır (şerit ∨ Rasıt Notu), saatlik, günlük, rasat
+ * (metrikler + gün ışığı), AQI/polen kartı ve künye. Çoklu şehirde sayfalar arası yatay
+ * pager, başlık `currentPage` ile, şehir seçimi `settledPage` ile senkronlanır.
+ *
+ * @param nowMillis testler için sabit "şimdi"; `null` ise 30 sn'de bir tikleyen canlı saat.
+ * @param cityCaches seçili olmayan pager sayfaları için şehir bazlı önbellek.
+ * @param onOpenRadar şerit RADAR hedefi; varsayılan no-op eski çağrıları derler tutar.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
@@ -129,59 +181,104 @@ fun HomeScreen(
     onOpenSettings: () -> Unit,
     initialized: Boolean = true,
     wideContent: Boolean = false,
-    nowMillis: Long = System.currentTimeMillis()
+    nowMillis: Long? = null,
+    cityCaches: Map<String, CachedWeather> = emptyMap(),
+    onOpenRadar: () -> Unit = {}
 ) {
     val palette = LocalRasitPalette.current
+    val reducedMotion = LocalReducedMotion.current
     var showCitySheet by remember { mutableStateOf(false) }
     var detailTarget by remember { mutableStateOf<MetricDetailTarget?>(null) }
-    val shownCity = state.city ?: cities.firstOrNull { it.id == selectedCityId } ?: cities.firstOrNull()
+    var aqiSheetAir by remember { mutableStateOf<AirQuality?>(null) }
+    var alertsSheetDecision by remember { mutableStateOf<BannerDecision?>(null) }
+
+    // Canlı saat: testlerde nowMillis sabit verilir; verilmezse 30 sn'de bir güncellenir.
+    val liveNow by produceState(
+        initialValue = nowMillis ?: System.currentTimeMillis(),
+        nowMillis
+    ) {
+        if (nowMillis != null) {
+            value = nowMillis
+            return@produceState
+        }
+        while (true) {
+            value = System.currentTimeMillis()
+            delay(HOME_NOW_TICK_MS)
+        }
+    }
+    val now = nowMillis ?: liveNow
+
+    val pageCities = cities
+    val multiCity = pageCities.size > 1
+    val selectedCity = state.city
+    val resolvedSelectedId = selectedCity?.id ?: selectedCityId ?: pageCities.firstOrNull()?.id
+    val selectedIndex = pageCities.indexOfFirst { it.id == resolvedSelectedId }.let { if (it >= 0) it else 0 }
+    val pagerState = rememberPagerState(
+        initialPage = selectedIndex,
+        pageCount = { pageCities.size.coerceAtLeast(1) }
+    )
+    val latestSelectedId by rememberUpdatedState(resolvedSelectedId)
+    val latestCities by rememberUpdatedState(pageCities)
+    val latestOnSelectCity by rememberUpdatedState(onSelectCity)
+
+    // Dış değişim (sheet/seçim/silme) → pager'ı hedef sayfaya kaydır; azaltılmış harekette anlık.
+    LaunchedEffect(resolvedSelectedId, pageCities.size) {
+        if (pageCities.isEmpty()) return@LaunchedEffect
+        val target = pageCities.indexOfFirst { it.id == latestSelectedId }.coerceIn(0, pageCities.lastIndex)
+        if (pagerState.currentPage != target) {
+            if (reducedMotion) pagerState.scrollToPage(target) else pagerState.animateScrollToPage(target)
+        }
+    }
+
+    // Kullanıcı kaydırması: sayfa yerleşince (settledPage) seçili şehri güncelle. Kısa
+    // debounce + yerleşme doğrulaması sayesinde hızlı kaydırmada ara sayfalar için seçim/
+    // ağ isteği tetiklenmez; programatik kaydırma sırasında da yanlış sayfa seçilmez.
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collectLatest { page ->
+            delay(SETTLED_SELECT_DEBOUNCE_MS)
+            val settled = pagerState.settledPage
+            if (settled != page || pagerState.currentPage != settled) return@collectLatest
+            val city = latestCities.getOrNull(settled) ?: return@collectLatest
+            val currentId = latestSelectedId
+            if (currentId != null && city.id != currentId) latestOnSelectCity(city.id)
+        }
+    }
+
+    val openMetric: (MetricKind) -> Unit = { kind -> detailTarget = MetricDetailTarget.Metric(kind) }
+    val openDay: (String) -> Unit = { date -> detailTarget = MetricDetailTarget.Day(date) }
+    val openAqi: (AirQuality) -> Unit = { air -> aqiSheetAir = air }
+    val handleBanner: (BannerDecision, CachedWeather?) -> Unit = { decision, pageCached ->
+        when (bannerActionFor(decision.destination)) {
+            BannerAction.OPEN_RADAR -> onOpenRadar()
+            BannerAction.OPEN_AQI_SHEET -> pageCached?.airQuality?.let { aqiSheetAir = it }
+            BannerAction.OPEN_UV_DETAIL -> detailTarget = MetricDetailTarget.Metric(MetricKind.UV)
+            BannerAction.OPEN_ALERTS_SHEET -> alertsSheetDecision = decision
+            BannerAction.DISMISS -> Unit
+        }
+    }
+
+    val pagerPage = if (pageCities.isEmpty()) 0 else pagerState.currentPage.coerceIn(0, pageCities.lastIndex)
+    val headerCity = when {
+        multiCity -> pageCities.getOrNull(pagerPage)
+            ?: selectedCity
+            ?: pageCities.firstOrNull { it.id == selectedCityId }
+        else -> selectedCity
+            ?: pageCities.firstOrNull { it.id == selectedCityId }
+            ?: pageCities.firstOrNull()
+    }
 
     Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button) { showCitySheet = true }
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f, fill = false)) {
-                    Text(
-                        text = shownCity?.name ?: "Rasıt",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = palette.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (shownCity != null) {
-                        Text(
-                            text = shownCity.displayRegion,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Spacer(Modifier.width(4.dp))
-                LineIcon(
-                    kind = LineIconKind.CHEVRON_DOWN,
-                    modifier = Modifier.size(18.dp),
-                    tint = palette.muted
-                )
-            }
-            IconActionButton(
-                kind = LineIconKind.REFRESH,
-                contentDescription = "Hava durumunu yenile",
-                onClick = onRefresh,
-                enabled = !state.isRefreshing
+        HomeHeader(
+            city = headerCity,
+            isRefreshing = state.isRefreshing,
+            onOpenCitySheet = { showCitySheet = true },
+            onRefresh = onRefresh
+        )
+        if (multiCity) {
+            PagerIndicator(
+                index = pagerPage,
+                count = pageCities.size,
+                cityName = pageCities.getOrNull(pagerPage)?.name.orEmpty()
             )
         }
         if (state.isRefreshing) {
@@ -193,57 +290,70 @@ fun HomeScreen(
         }
 
         when {
-            state.city == null && !initialized -> {
+            pageCities.isEmpty() && !initialized -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     LoadingState(message = "Hazırlanıyor")
                 }
             }
-            state.city == null && cities.isEmpty() -> {
+            pageCities.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     EmptyState(
-                        title = "Henüz şehir eklenmedi",
-                        message = "Şehir arayın veya konumunuzu kullanarak başlayın.",
-                        actionText = "Şehir ekle",
+                        title = "Henüz şehir yok",
+                        message = "İlk şehrinizi seçin ya da konumunuzu kullanın.",
+                        actionText = "Şehir seç",
                         onAction = onOpenCities
                     )
                 }
             }
-            state.city == null -> {
+            selectedCity == null -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    LoadingState(message = "Şehir hazırlanıyor")
+                    LoadingState(message = "Şehir seçiliyor…")
                 }
             }
-            state.cached == null && state.error != null && !state.isLoading -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    ErrorState(
-                        error = state.error,
-                        onRetry = onRefresh,
-                        onOpenSettings = onOpenSettings
+            multiCity -> {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize(),
+                    beyondViewportPageCount = 1
+                ) { index ->
+                    val city = pageCities.getOrNull(index) ?: return@HorizontalPager
+                    val isSelected = city.id == resolvedSelectedId
+                    // `loadCity` seçili şehirde kısa süre `cached = null` bırakabilir; bilinen
+                    // önbellek varsa geçiş sırasında "Tahmin hazırlanıyor" parlamasını önle.
+                    val pageCached = state.cached ?: cityCaches[city.id]
+                    HomePage(
+                        city = city,
+                        isSelected = isSelected,
+                        cached = pageCached,
+                        selectedState = state,
+                        settings = settings,
+                        wide = wideContent,
+                        nowMillis = now,
+                        onRefresh = onRefresh,
+                        onOpenSettings = onOpenSettings,
+                        onMetricClick = openMetric,
+                        onDayClick = openDay,
+                        onAqiClick = openAqi,
+                        onBannerAction = { decision -> handleBanner(decision, pageCached) }
                     )
-                }
-            }
-            state.cached == null -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    LoadingState(message = "Hava durumu yükleniyor")
                 }
             }
             else -> {
-                PullToRefreshBox(
-                    isRefreshing = state.isRefreshing,
+                HomePage(
+                    city = selectedCity,
+                    isSelected = true,
+                    cached = state.cached,
+                    selectedState = state,
+                    settings = settings,
+                    wide = wideContent,
+                    nowMillis = now,
                     onRefresh = onRefresh,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    HomeContent(
-                        state = state,
-                        settings = settings,
-                        wide = wideContent,
-                        nowMillis = nowMillis,
-                        onRetry = onRefresh,
-                        onOpenSettings = onOpenSettings,
-                        onMetricClick = { kind -> detailTarget = MetricDetailTarget.Metric(kind) },
-                        onDayClick = { date -> detailTarget = MetricDetailTarget.Day(date) }
-                    )
-                }
+                    onOpenSettings = onOpenSettings,
+                    onMetricClick = openMetric,
+                    onDayClick = openDay,
+                    onAqiClick = openAqi,
+                    onBannerAction = { decision -> handleBanner(decision, state.cached) }
+                )
             }
         }
     }
@@ -257,8 +367,8 @@ fun HomeScreen(
             dragHandle = { BottomSheetDefaults.DragHandle(color = palette.border) }
         ) {
             CitySwitcherSheet(
-                cities = cities,
-                selectedCityId = state.city?.id ?: selectedCityId,
+                cities = pageCities,
+                selectedCityId = resolvedSelectedId,
                 onSelectCity = { id ->
                     onSelectCity(id)
                     showCitySheet = false
@@ -281,8 +391,265 @@ fun HomeScreen(
             onDismiss = { detailTarget = null }
         )
     }
+
+    aqiSheetAir?.let { air ->
+        AirQualitySheet(air = air, onDismiss = { aqiSheetAir = null })
+    }
+
+    alertsSheetDecision?.let { decision ->
+        WeatherAlertsSheet(
+            decision = decision,
+            onDismiss = { alertsSheetDecision = null },
+            onAction = { action ->
+                when (action) {
+                    BannerAction.OPEN_RADAR -> {
+                        alertsSheetDecision = null
+                        onOpenRadar()
+                    }
+                    BannerAction.OPEN_AQI_SHEET -> {
+                        alertsSheetDecision = null
+                        state.cached?.airQuality?.let { aqiSheetAir = it }
+                    }
+                    BannerAction.OPEN_UV_DETAIL -> {
+                        alertsSheetDecision = null
+                        detailTarget = MetricDetailTarget.Metric(MetricKind.UV)
+                    }
+                    BannerAction.DISMISS -> alertsSheetDecision = null
+                    BannerAction.OPEN_ALERTS_SHEET -> alertsSheetDecision = null
+                }
+            }
+        )
+    }
 }
 
+/**
+ * Başlık: GPS şehrinde başlıktan önce konum ikonu; alt satır her zaman `displayRegion`
+ * ("Ilgın, Konya" / "İstanbul, Türkiye"). Başlık+alt satır tek düğüm olarak okunur.
+ */
+@Composable
+private fun HomeHeader(
+    city: SavedCity?,
+    isRefreshing: Boolean,
+    onOpenCitySheet: () -> Unit,
+    onRefresh: () -> Unit
+) {
+    val palette = LocalRasitPalette.current
+    val title = headerTitle(city)
+    val subtitle = headerSubtitle(city)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(role = Role.Button, onClickLabel = "Şehir değiştir") { onOpenCitySheet() }
+                .semantics(mergeDescendants = true) { contentDescription = headerDescription(city) }
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (city?.isGps == true) {
+                LineIcon(
+                    kind = LineIconKind.LOCATION,
+                    modifier = Modifier.size(16.dp),
+                    tint = palette.accent
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            Column(modifier = Modifier.weight(1f, fill = false)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = palette.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (subtitle != null) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Spacer(Modifier.width(4.dp))
+            LineIcon(
+                kind = LineIconKind.CHEVRON_DOWN,
+                modifier = Modifier.size(18.dp),
+                tint = palette.muted
+            )
+        }
+        IconActionButton(
+            kind = LineIconKind.REFRESH,
+            contentDescription = "Hava durumunu yenile",
+            onClick = onRefresh,
+            enabled = !isRefreshing
+        )
+    }
+}
+
+/**
+ * Pager sayfa göstergesi: başlığın hemen altında, ortada, 14 dp şerit. ≤8 şehirde nokta +
+ * aktif accent pill; >8 şehirde "3 / 12" metni. Dokunma hedefi değildir; TalkBack tek
+ * düğüm olarak "Şehir 3 / 12: İstanbul" okur ve sayfa değişince duyurulur.
+ */
+@Composable
+private fun PagerIndicator(index: Int, count: Int, cityName: String) {
+    val palette = LocalRasitPalette.current
+    val safeIndex = index.coerceIn(0, (count - 1).coerceAtLeast(0))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp, bottom = 8.dp)
+            .clearAndSetSemantics {
+                contentDescription = pagerIndicatorDescription(safeIndex, count, cityName)
+                liveRegion = LiveRegionMode.Polite
+            },
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (count <= 8) {
+            repeat(count) { i ->
+                val selected = i == safeIndex
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 3.dp)
+                        .size(width = if (selected) 18.dp else 4.dp, height = 4.dp)
+                        .clip(CircleShape)
+                        .background(if (selected) palette.accent else palette.muted)
+                )
+            }
+        } else {
+            Text(
+                text = "${safeIndex + 1} / $count",
+                style = MaterialTheme.typography.labelMedium.tnum(),
+                color = palette.muted
+            )
+        }
+    }
+}
+
+/**
+ * Tek pager sayfasının içeriği: seçili sayfada `selectedState` (hata/yükleme/yenileme
+ * dahil), diğer sayfalarda yalnız `cityCaches` önbelleği. Hata ve iskelet yalnız seçili
+ * sayfada görünür; önbelleği olmayan komşu sayfa sade bir "veri yok" mesajı gösterir.
+ */
+@Composable
+private fun HomePage(
+    city: SavedCity,
+    isSelected: Boolean,
+    cached: CachedWeather?,
+    selectedState: HomeState,
+    settings: Settings,
+    wide: Boolean,
+    nowMillis: Long,
+    onRefresh: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onMetricClick: (MetricKind) -> Unit,
+    onDayClick: (String) -> Unit,
+    onAqiClick: (AirQuality) -> Unit,
+    onBannerAction: (BannerDecision) -> Unit
+) {
+    val error = if (isSelected) selectedState.error else null
+    val loading = isSelected && selectedState.isLoading
+    val pageState = HomeState(
+        city = city,
+        cached = cached,
+        isLoading = loading,
+        isRefreshing = isSelected && selectedState.isRefreshing,
+        error = error
+    )
+    when {
+        cached != null -> {
+            if (isSelected) {
+                PullToRefreshBox(
+                    isRefreshing = selectedState.isRefreshing,
+                    onRefresh = onRefresh,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    HomeContent(
+                        state = pageState,
+                        settings = settings,
+                        wide = wide,
+                        nowMillis = nowMillis,
+                        onRetry = onRefresh,
+                        onOpenSettings = onOpenSettings,
+                        onMetricClick = onMetricClick,
+                        onDayClick = onDayClick,
+                        onAqiClick = onAqiClick,
+                        onBannerAction = onBannerAction
+                    )
+                }
+            } else {
+                HomeContent(
+                    state = pageState,
+                    settings = settings,
+                    wide = wide,
+                    nowMillis = nowMillis,
+                    onRetry = onRefresh,
+                    onOpenSettings = onOpenSettings,
+                    onMetricClick = onMetricClick,
+                    onDayClick = onDayClick,
+                    onAqiClick = onAqiClick,
+                    onBannerAction = onBannerAction
+                )
+            }
+        }
+        isSelected && error != null && !loading -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                ErrorState(
+                    error = error,
+                    onRetry = onRefresh,
+                    onOpenSettings = onOpenSettings
+                )
+            }
+        }
+        isSelected -> {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                LoadingState(message = homeLoadingMessage(settings))
+            }
+        }
+        else -> EmptyCityPlaceholder(city)
+    }
+}
+
+@Composable
+private fun EmptyCityPlaceholder(city: SavedCity) {
+    val palette = LocalRasitPalette.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 32.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = "Bu şehir için henüz veri yok",
+                style = MaterialTheme.typography.titleMedium,
+                color = palette.text,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "${city.name} sayfasını seçtiğinizde tahmin yüklenir.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.muted,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+/**
+ * Şehir değiştirme sheet'i (erişilebilir yedek + hızlı seçim). Satırlar başlıkla aynı
+ * biçimi kullanır: GPS'te konum ikonu + `name`, alt satır `displayRegion`.
+ */
 @Composable
 private fun CitySwitcherSheet(
     cities: List<SavedCity>,
@@ -297,7 +664,12 @@ private fun CitySwitcherSheet(
             .padding(horizontal = 20.dp)
             .padding(bottom = 28.dp)
     ) {
-        Text("Şehir seç", style = MaterialTheme.typography.titleLarge, color = palette.text)
+        Text(
+            text = "Şehir seç",
+            style = MaterialTheme.typography.titleLarge,
+            color = palette.text,
+            modifier = Modifier.semantics { heading() }
+        )
         Spacer(Modifier.height(12.dp))
         if (cities.isEmpty()) {
             Text(
@@ -312,7 +684,7 @@ private fun CitySwitcherSheet(
                 modifier = Modifier.fillMaxWidth()
             )
         } else {
-            LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+            LazyColumn(modifier = Modifier.heightIn(max = 420.dp)) {
                 items(cities, key = { it.id }) { city ->
                     val selected = city.id == selectedCityId
                     Row(
@@ -320,28 +692,43 @@ private fun CitySwitcherSheet(
                             .fillMaxWidth()
                             .heightIn(min = 56.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { onSelectCity(city.id) }
+                            .clickable(role = Role.Button, onClickLabel = "Şehri seç") {
+                                onSelectCity(city.id)
+                            }
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = cityRowDescription(city, selected)
+                            }
                             .padding(horizontal = 4.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (city.isGps) {
+                            LineIcon(
+                                kind = LineIconKind.LOCATION,
+                                modifier = Modifier.size(16.dp),
+                                tint = palette.accent
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = city.name,
                                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                                 color = palette.text
                             )
-                            Text(
-                                text = city.displayRegion,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.muted
-                            )
+                            val region = city.displayRegion
+                            if (region.isNotBlank() && region != city.name) {
+                                Text(
+                                    text = region,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.muted
+                                )
+                            }
                         }
                         if (selected) {
                             LineIcon(
                                 kind = LineIconKind.CHECK,
                                 modifier = Modifier.size(20.dp),
-                                tint = palette.accent,
-                                contentDescription = "Seçili"
+                                tint = palette.accent
                             )
                         }
                     }
@@ -375,6 +762,139 @@ private fun CitySwitcherSheet(
     }
 }
 
+// ---------------------------------------------------------------- saf yardımcılar
+
+/** Başlık metni: GPS'te "Mevcut Konum", normalde şehir adı; şehir yoksa "Rasıt". */
+internal fun headerTitle(city: SavedCity?): String = when {
+    city == null -> "Rasıt"
+    city.isGps -> city.name.ifBlank { "Mevcut Konum" }
+    else -> city.name
+}
+
+/** Başlık alt satırı: `displayRegion`; başlıkla aynıysa veya boşsa gizlenir. */
+internal fun headerSubtitle(city: SavedCity?): String? {
+    if (city == null) return null
+    val region = city.displayRegion
+    return region.takeIf { it.isNotBlank() && it != city.name }
+}
+
+/**
+ * Tek konum etiketi: GPS'te "Mevcut konum, Ilgın, Konya"; normal şehirde "Ilgın, Konya"
+ * (bölge adı zaten şehir adıyla başlıyorsa "İstanbul, Türkiye" tekrarı yapılmaz).
+ */
+internal fun locationLabel(city: SavedCity): String {
+    val region = city.displayRegion
+    return when {
+        city.isGps -> if (region.isNotBlank() && region != city.name) "Mevcut konum, $region" else "Mevcut konum"
+        region.isBlank() || region == city.name -> city.name
+        region.startsWith("${city.name},") -> region
+        else -> "${city.name}, $region"
+    }
+}
+
+/** Başlık düğümünün TalkBack açıklaması ("Konum: ... Şehir değiştirmek için dokunun"). */
+internal fun headerDescription(city: SavedCity?): String {
+    if (city == null) return "Konum seçilmedi. Şehir seçmek için dokunun"
+    return "Konum: ${locationLabel(city)}. Şehir değiştirmek için dokunun"
+}
+
+/** Şehir satırı TalkBack metni ("Ilgın, Konya. Seçili."). */
+internal fun cityRowDescription(city: SavedCity, selected: Boolean): String =
+    locationLabel(city) + if (selected) ". Seçili." else "."
+
+/** Pager göstergesi TalkBack metni: "Şehir 3 / 12: İstanbul". */
+internal fun pagerIndicatorDescription(index: Int, count: Int, cityName: String): String {
+    val safeCount = count.coerceAtLeast(1)
+    val safeIndex = index.coerceIn(0, safeCount - 1)
+    val base = "Şehir ${safeIndex + 1} / $safeCount"
+    return if (cityName.isNotBlank()) "$base: $cityName" else base
+}
+
+/**
+ * Yükleme metni: kendi sunucu soğuk başlatma dayanıklılığı için açıklayıcı, genel
+ * sunucuda tek dil ("Tahmin hazırlanıyor…").
+ */
+internal fun homeLoadingMessage(settings: Settings): String =
+    if (settings.serverPreset == ServerPreset.CUSTOM) {
+        "Sunucu ısınıyor… ilk yanıt 1–2 dakika sürebilir"
+    } else {
+        "Tahmin hazırlanıyor…"
+    }
+
+/**
+ * Canlı saate göre şehrin yerel saat dilimindeki saat başı ("2026-12-29T13:00").
+ * Hesaplanamazsa null döner; çağıran saatlik listeyi olduğu gibi kullanır.
+ */
+internal fun liveHourIso(forecast: Forecast, nowMillis: Long): String? {
+    if (nowMillis <= 0L) return null
+    val offset = ZoneOffset.ofTotalSeconds(forecast.utcOffsetSeconds.coerceIn(-64800, 64800))
+    return runCatching {
+        Instant.ofEpochMilli(nowMillis).atOffset(offset)
+            .format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:00"))
+    }.getOrNull()
+}
+
+/**
+ * Saatlik listeyi canlı saate göre hizalar: önbellek eskiyse geçmiş saatler düşer ve
+ * ilk hücre canlı saatin saat başı olur ("Şimdi" yanlış saati göstermez). Saatlik
+ * veri yoksa veya canlı saat listeden önce/sonraysa liste olduğu gibi döner.
+ */
+internal fun anchoredHours(forecast: Forecast, nowMillis: Long): List<HourlyPoint> {
+    val all = ForecastSelector.next24Hours(forecast)
+    if (all.isEmpty()) return all
+    val liveHour = liveHourIso(forecast, nowMillis) ?: return all
+    val startIndex = all.indexOfFirst { it.time >= liveHour }
+    return if (startIndex > 0) all.drop(startIndex) else all
+}
+
+/**
+ * "Düne göre" hero meta atomu: bugünün en yüksek sıcaklığı ile dünün (`daily` içinden
+ * `current.time`'ın bir önceki günü) en yüksek sıcaklığı farkı.
+ *
+ * - `|Δ| < 1°` → "Dünle aynı"
+ * - `Δ ≥ +1°` → "Düne göre N° daha sıcak"
+ * - `Δ ≤ -1°` → "Düne göre N° daha serin"
+ * - dün veya bugün verisi yoksa (eski önbellek, eksik alan) `null` → atom gizli.
+ *
+ * Fark Celsius'ta eşiklenir; Fahrenheit seçiliyse gösterim 9/5 oranıyla çevrilir.
+ */
+internal fun yesterdayComparisonText(forecast: Forecast, settings: Settings): String? {
+    val todayDate = forecast.current.time.take(10)
+    val todayParsed = runCatching { LocalDate.parse(todayDate) }.getOrNull() ?: return null
+    val yesterdayDate = todayParsed.minusDays(1).toString()
+    val today = forecast.daily.firstOrNull { it.date == todayDate } ?: return null
+    val yesterday = forecast.daily.firstOrNull { it.date == yesterdayDate } ?: return null
+    val todayMax = today.tempMaxC?.takeIf { it.isFinite() } ?: return null
+    val yesterdayMax = yesterday.tempMaxC?.takeIf { it.isFinite() } ?: return null
+    val diffC = todayMax - yesterdayMax
+    if (!diffC.isFinite()) return null
+    if (abs(diffC) < 1.0) return "Dünle aynı"
+    val diffDisplay = when (settings.tempUnit) {
+        com.lyldz.rasit.data.model.TempUnit.CELSIUS -> diffC
+        com.lyldz.rasit.data.model.TempUnit.FAHRENHEIT -> diffC * 9.0 / 5.0
+    }
+    val degrees = abs(diffDisplay).roundToInt()
+    return if (diffDisplay > 0) "Düne göre $degrees° daha sıcak" else "Düne göre $degrees° daha serin"
+}
+
+/** Hero'nun tek düğüm TalkBack açıklaması: sayı, durum, meta atomları, bayatlık. */
+internal fun heroDescription(
+    temperature: String,
+    status: String,
+    apparent: String,
+    high: String?,
+    low: String?,
+    yesterday: String?,
+    staleLabel: String?
+): String = buildString {
+    append("$temperature, $status. ")
+    append("$apparent.")
+    if (high != null) append(" $high.")
+    if (low != null) append(" $low.")
+    if (yesterday != null) append(" $yesterday.")
+    if (staleLabel != null) append(" $staleLabel.")
+}.trim()
+
 @Composable
 private fun HomeContent(
     state: HomeState,
@@ -384,10 +904,13 @@ private fun HomeContent(
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
     onMetricClick: (MetricKind) -> Unit,
-    onDayClick: (String) -> Unit
+    onDayClick: (String) -> Unit,
+    onAqiClick: (AirQuality) -> Unit,
+    onBannerAction: (BannerDecision) -> Unit
 ) {
     val cached = state.cached ?: return
     val forecast = cached.forecast
+    val gap = HOME_SECTION_GAP_DP.dp
     if (wide) {
         Row(
             modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp),
@@ -395,26 +918,29 @@ private fun HomeContent(
         ) {
             LazyColumn(
                 modifier = Modifier.weight(1.15f).fillMaxHeight(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp)
+                contentPadding = PaddingValues(top = 0.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(gap)
             ) {
                 if (state.error != null) {
                     item(key = "error") {
                         InlineErrorBanner(error = state.error, onRetry = onRetry, onOpenSettings = onOpenSettings)
                     }
                 }
-                item(key = "hero") { HeroWithNote(forecast, cached, settings, nowMillis) }
-                item(key = "hourly") { HourlySection(forecast, settings) }
+                item(key = "hero") {
+                    HeroWithNote(forecast, cached, state.city, settings, nowMillis, onBannerAction)
+                }
+                item(key = "hourly") { HourlySection(forecast, settings, nowMillis) }
                 item(key = "daily") { DailySection(forecast, settings, onDayClick) }
             }
             LazyColumn(
                 modifier = Modifier.weight(0.85f).fillMaxHeight(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp)
+                contentPadding = PaddingValues(top = 0.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(gap)
             ) {
-                item(key = "metrics") { MetricsGrid(forecast, settings, onMetricClick) }
-                item(key = "sun") { SunArc(forecast, nowEpochMillis = nowMillis) }
-                item(key = "air") { AirQualitySection(cached) }
+                item(key = "rasat") {
+                    RasatSection(forecast, settings, nowMillis, onMetricClick)
+                }
+                item(key = "air") { AirQualityCard(cached = cached, onClick = onAqiClick) }
                 item(key = "footer") {
                     AttributionFooter(settings, cached.fetchedAt, forecast.utcOffsetSeconds, nowMillis)
                 }
@@ -423,20 +949,23 @@ private fun HomeContent(
     } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp)
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 0.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(gap)
         ) {
             if (state.error != null) {
                 item(key = "error") {
                     InlineErrorBanner(error = state.error, onRetry = onRetry, onOpenSettings = onOpenSettings)
                 }
             }
-            item(key = "hero") { HeroWithNote(forecast, cached, settings, nowMillis) }
-            item(key = "metrics") { MetricsGrid(forecast, settings, onMetricClick) }
-            item(key = "sun") { SunArc(forecast, nowEpochMillis = nowMillis) }
-            item(key = "hourly") { HourlySection(forecast, settings) }
+            item(key = "hero") {
+                HeroWithNote(forecast, cached, state.city, settings, nowMillis, onBannerAction)
+            }
+            item(key = "hourly") { HourlySection(forecast, settings, nowMillis) }
             item(key = "daily") { DailySection(forecast, settings, onDayClick) }
-            item(key = "air") { AirQualitySection(cached) }
+            item(key = "rasat") {
+                RasatSection(forecast, settings, nowMillis, onMetricClick)
+            }
+            item(key = "air") { AirQualityCard(cached = cached, onClick = onAqiClick) }
             item(key = "footer") {
                 AttributionFooter(settings, cached.fetchedAt, forecast.utcOffsetSeconds, nowMillis)
             }
@@ -444,20 +973,110 @@ private fun HomeContent(
     }
 }
 
+/** "Rasat" bölümü: 2×3 metrik ızgarası + kompakt gün ışığı yayı. */
+@Composable
+private fun RasatSection(
+    forecast: Forecast,
+    settings: Settings,
+    nowMillis: Long,
+    onMetricClick: (MetricKind) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SectionHeader(title = "Rasat")
+        Spacer(Modifier.height(10.dp))
+        MetricsGrid(forecast, settings, onMetricClick)
+        Spacer(Modifier.height(12.dp))
+        SunArc(forecast, nowEpochMillis = nowMillis)
+    }
+}
+
+/** Bölüm başlığı: solda başlık, sağda kısa meta; TalkBack'te `heading()` olarak gezilir. */
+@Composable
+private fun SectionHeader(title: String, meta: String? = null) {
+    val palette = LocalRasitPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) { heading() },
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = palette.text,
+            modifier = Modifier.weight(1f)
+        )
+        if (meta != null) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = meta,
+                style = MaterialTheme.typography.labelMedium.tnum(),
+                color = palette.muted
+            )
+        }
+    }
+}
+
+/**
+ * Hero + tek dinamik alan: şerit varsa şerit (AnimatedVisibility; azaltılmış harekette
+ * anlık), dedupe sonrası kalan ilk Rasıt Notu ayrı satırda. Aynı olay iki kez yazılmaz;
+ * hiçbiri yoksa boşluk bırakılmaz.
+ */
 @Composable
 private fun HeroWithNote(
     forecast: Forecast,
     cached: CachedWeather,
+    city: SavedCity?,
     settings: Settings,
-    nowMillis: Long
+    nowMillis: Long,
+    onBannerAction: (BannerDecision) -> Unit
 ) {
-    val note = remember(forecast, settings, cached.fetchedAt) {
-        RasitNoteEngine.evaluate(forecast, settings, cached.fetchedAt)
+    val reducedMotion = LocalReducedMotion.current
+    val cityName = city?.name.orEmpty()
+    val decision = remember(forecast, cached.airQuality, settings, nowMillis, cityName) {
+        WeatherAlertEvaluator.bannerDecision(
+            forecast = forecast,
+            airQuality = cached.airQuality,
+            settings = settings,
+            now = nowMillis,
+            cityName = cityName
+        )
     }
-    Column {
+    val note = remember(forecast, settings, nowMillis, decision) {
+        val notes = RasitNoteEngine.evaluateAll(forecast, settings, nowMillis)
+        visibleNotesAfterBanner(notes, decision).firstOrNull()
+    }
+    // Çıkış animasyonu sırasında son şeridi göstermek için; görünürken güncel karar kullanılır.
+    var lastDecision by remember { mutableStateOf<BannerDecision?>(null) }
+    if (decision != null) lastDecision = decision
+    val shownDecision = decision ?: lastDecision
+    Column(modifier = Modifier.fillMaxWidth()) {
         CurrentHero(forecast, cached, settings, nowMillis)
+        AnimatedVisibility(
+            visible = decision != null,
+            enter = if (reducedMotion) {
+                EnterTransition.None
+            } else {
+                fadeIn(tween(120)) + expandVertically(tween(120))
+            },
+            exit = if (reducedMotion) {
+                ExitTransition.None
+            } else {
+                fadeOut(tween(100)) + shrinkVertically(tween(100))
+            }
+        ) {
+            if (shownDecision != null) {
+                Column {
+                    Spacer(Modifier.height(8.dp))
+                    WeatherBanner(
+                        decision = shownDecision,
+                        onClick = { onBannerAction(shownDecision) }
+                    )
+                }
+            }
+        }
         if (note != null) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             RasitNoteLine(note)
         }
     }
@@ -487,13 +1106,17 @@ private fun RasitNoteLine(note: RasitNote) {
             text = note.text,
             style = MaterialTheme.typography.bodyMedium.tnum(),
             color = palette.text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
     }
 }
 
+/**
+ * Hero: sıcaklık (autoSize 40–76 sp, tek satır, asla kırılmaz), ayrı durum satırı,
+ * atomik meta `FlowRow`'u ("Hissedilen", "En yüksek", "En düşük", varsa "Düne göre"),
+ * yalnız bayatsa "Önbellek · HH:mm" satırı ve sağda dikeyde ortalanmış ikon
+ * (fontScale ≥ 1.5'te 72 dp). "Güncellendi" satırı künyeye devredildi.
+ */
 @Composable
 private fun CurrentHero(
     forecast: Forecast,
@@ -503,17 +1126,39 @@ private fun CurrentHero(
 ) {
     val palette = LocalRasitPalette.current
     val reduced = LocalReducedMotion.current
+    val density = LocalDensity.current
     val current = forecast.current
     val today = ForecastSelector.today(forecast)
     val stale = CacheFreshness.isStale(cached.fetchedAt, nowMillis)
     val fetchedLabel = TimeFormat.formatLocalClock(cached.fetchedAt, forecast.utcOffsetSeconds)
+    val staleLabel = if (stale) "Önbellek · $fetchedLabel" else null
+    val yesterday = remember(forecast, settings) { yesterdayComparisonText(forecast, settings) }
+    val status = WeatherCodes.describe(current.weatherCode)
+    val temperatureText = Units.formatTemp(current.temperatureC, settings.tempUnit)
+    val apparentText = "Hissedilen ${Units.formatTemp(current.apparentTemperatureC, settings.tempUnit)}"
+    val highText = today?.let { "En yüksek ${Units.formatTemp(it.tempMaxC, settings.tempUnit)}" }
+    val lowText = today?.let { "En düşük ${Units.formatTemp(it.tempMinC, settings.tempUnit)}" }
+    val glyphSize = if (density.fontScale >= 1.5f) 72.dp else 96.dp
+    val description = heroDescription(
+        temperature = temperatureText,
+        status = status,
+        apparent = apparentText,
+        high = highText,
+        low = lowText,
+        yesterday = yesterday,
+        staleLabel = staleLabel
+    )
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clearAndSetSemantics { contentDescription = description }
+        ) {
             AnimatedContent(
-                targetState = Units.formatTemp(current.temperatureC, settings.tempUnit),
+                targetState = temperatureText,
                 transitionSpec = {
                     val duration = if (reduced) 0 else 160
                     fadeIn(tween(duration)) togetherWith fadeOut(tween(if (reduced) 0 else 100))
@@ -523,43 +1168,76 @@ private fun CurrentHero(
                 Text(
                     text = temp,
                     style = MaterialTheme.typography.displayLarge.tnum(),
-                    color = palette.text
+                    color = palette.text,
+                    maxLines = 1,
+                    softWrap = false,
+                    autoSize = TextAutoSize.StepBased(40.sp, 76.sp, 4.sp),
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(2.dp))
             Text(
-                text = "${WeatherCodes.describe(current.weatherCode)} · Hissedilen ${
-                    Units.formatTemp(current.apparentTemperatureC, settings.tempUnit)
-                }",
+                text = status,
                 style = MaterialTheme.typography.bodyLarge.tnum(),
-                color = palette.text
+                color = palette.text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
-            if (today != null) {
-                Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(2.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
+            ) {
+                MetaAtom(text = apparentText, color = palette.text)
+                if (highText != null) MetaAtom(text = highText, color = palette.muted)
+                if (lowText != null) MetaAtom(text = lowText, color = palette.muted)
+                if (yesterday != null) {
+                    // "Düne göre ..." bir etiket-değer çifti değil cümledir: %200 fontta 240 dp
+                    // kolona sığmazsa kelime sınırından sarar (kırpılmaz); kısa atomlar gibi
+                    // tek satıra zorlanmaz.
+                    MetaAtom(text = yesterday, color = palette.accent, emphasized = true, wrap = true)
+                }
+            }
+            if (staleLabel != null) {
+                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "En yüksek ${Units.formatTemp(today.tempMaxC, settings.tempUnit)} · En düşük ${
-                        Units.formatTemp(today.tempMinC, settings.tempUnit)
-                    }",
-                    style = MaterialTheme.typography.bodyMedium.tnum(),
-                    color = palette.muted
+                    text = staleLabel,
+                    style = MaterialTheme.typography.labelMedium.tnum(),
+                    color = palette.warn
                 )
             }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = if (stale) "Önbellek · $fetchedLabel" else "Güncellendi $fetchedLabel",
-                style = MaterialTheme.typography.labelMedium.tnum(),
-                color = if (stale) palette.warn else palette.muted
-            )
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(8.dp))
         WeatherGlyph(
             kind = WeatherCodes.glyph(current.weatherCode, current.isDay),
-            modifier = Modifier.size(96.dp),
+            modifier = Modifier.size(glyphSize).clearAndSetSemantics { },
             tint = palette.text,
             accent = palette.accent,
             warn = palette.warn
         )
     }
+}
+
+/**
+ * Hero meta atomu: değer etiketinden ayrı satıra düşmez (`maxLines = 1`,
+ * `softWrap = false`); sığmazsa FlowRow öğenin tamamını alt satıra taşır.
+ */
+@Composable
+private fun MetaAtom(
+    text: String,
+    color: Color,
+    emphasized: Boolean = false,
+    wrap: Boolean = false
+) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.bodyMedium.copy(
+            fontWeight = if (emphasized) FontWeight.Medium else FontWeight.Normal
+        ).tnum(),
+        color = color,
+        maxLines = if (wrap) 3 else 1,
+        softWrap = wrap
+    )
 }
 
 private data class MetricCellData(
@@ -657,7 +1335,7 @@ private fun MetricsGrid(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 76.dp)
+                            .heightIn(min = 72.dp)
                             .clickable(
                                 role = Role.Button,
                                 onClickLabel = "${cell.label} detayını aç"
@@ -699,15 +1377,22 @@ private fun MetricsGrid(
 }
 
 @Composable
-private fun HourlySection(forecast: Forecast, settings: Settings) {
+private fun HourlySection(forecast: Forecast, settings: Settings, nowMillis: Long) {
     val palette = LocalRasitPalette.current
-    val hours = ForecastSelector.next24Hours(forecast)
+    // Saatlik liste canlı saate göre hizalanır: önbellek eskiyse geçmiş saatler düşer.
+    val hours = remember(forecast.current.time, forecast.hourly, nowMillis) {
+        anchoredHours(forecast, nowMillis)
+    }
+    val liveHour = remember(forecast.utcOffsetSeconds, nowMillis) {
+        liveHourIso(forecast, nowMillis)
+    }
+    val nowAtStart = hours.isNotEmpty() && liveHour != null && hours.first().time == liveHour
     Column(modifier = Modifier.fillMaxWidth()) {
-        SectionTitle("Saatlik")
-        Spacer(Modifier.height(8.dp))
+        SectionHeader(title = "Saatlik", meta = if (hours.isEmpty()) null else "24 saat")
+        Spacer(Modifier.height(6.dp))
         if (hours.isEmpty()) {
             Text(
-                text = "Saatlik tahmin verisi yok.",
+                text = "Saatlik tahmin yok.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.muted
             )
@@ -717,14 +1402,16 @@ private fun HourlySection(forecast: Forecast, settings: Settings) {
                 contentPadding = PaddingValues(end = 8.dp)
             ) {
                 itemsIndexed(hours, key = { _, hour -> hour.time }) { index, hour ->
+                    val isNow = index == 0 && nowAtStart
                     Column(
                         modifier = Modifier.widthIn(min = 48.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = if (index == 0) "Şimdi" else TimeFormat.formatClock(hour.time),
+                            text = if (isNow) "Şimdi" else TimeFormat.formatClock(hour.time),
                             style = MaterialTheme.typography.labelMedium.tnum(),
-                            color = if (index == 0) palette.text else palette.muted
+                            color = if (isNow) palette.text else palette.muted,
+                            maxLines = 1
                         )
                         Spacer(Modifier.height(6.dp))
                         WeatherGlyph(
@@ -750,8 +1437,8 @@ private fun HourlySection(forecast: Forecast, settings: Settings) {
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
-            HourlyChart(hours, settings)
+            Spacer(Modifier.height(12.dp))
+            HourlyChart(hours, settings, nowAtStart)
         }
     }
 }
@@ -822,7 +1509,7 @@ private fun formatPrecipReading(hour: HourlyPoint?): String {
 }
 
 @Composable
-private fun HourlyChart(hours: List<HourlyPoint>, settings: Settings) {
+private fun HourlyChart(hours: List<HourlyPoint>, settings: Settings, nowAtStart: Boolean) {
     if (hours.isEmpty()) return
     val palette = LocalRasitPalette.current
     val reducedMotion = LocalReducedMotion.current
@@ -862,8 +1549,9 @@ private fun HourlyChart(hours: List<HourlyPoint>, settings: Settings) {
     val precipSeries = buildHourlyPrecipSeries(hours)
     val precipReading = formatPrecipReading(selectedHour)
     val clock = TimeFormat.formatClock(selectedHour?.time)
-    val timeLabel = if (safeIndex == 0) "Şimdi · $clock" else clock
-    val selectedTimeSpoken = if (safeIndex == 0) "Şimdi ($clock)" else clock
+    val nowLabel = safeIndex == 0 && nowAtStart
+    val timeLabel = if (nowLabel) "Şimdi · $clock" else clock
+    val selectedTimeSpoken = if (nowLabel) "Şimdi ($clock)" else clock
     val precipLegend = when {
         precipSeries.isProbability -> "Yağış olasılığı (%)"
         precipSeries.hasBars -> "Yağış (mm)"
@@ -918,7 +1606,7 @@ private fun HourlyChart(hours: List<HourlyPoint>, settings: Settings) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(144.dp)
+                .height(120.dp)
                 .semantics {
                     contentDescription = chartSummary
                     customActions = listOf(
@@ -1100,13 +1788,13 @@ private fun HourlyChart(hours: List<HourlyPoint>, settings: Settings) {
                 )
             }
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
         FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clearAndSetSemantics { },
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             Text(
                 text = timeLabel,
@@ -1137,6 +1825,11 @@ private fun HourlyChart(hours: List<HourlyPoint>, settings: Settings) {
     }
 }
 
+/**
+ * Günlük bölüm: `daily` listesi bugünden (`current.time.take(10)`) itibaren filtrelenir
+ * (`past_days=1` ile gelen dün satırı gizlenir) ve en fazla 10 gün gösterilir. Eski
+ * önbelleklerde liste zaten bugünle başladığı için filtre sonucu değişmez.
+ */
 @Composable
 private fun DailySection(
     forecast: Forecast,
@@ -1145,34 +1838,23 @@ private fun DailySection(
 ) {
     val palette = LocalRasitPalette.current
     val shape = RoundedCornerShape(12.dp)
-    val days = forecast.daily.take(10)
+    val todayDate = forecast.current.time.take(10)
+    val days = remember(todayDate, forecast.daily) {
+        forecast.daily.filter { it.date >= todayDate }.take(10)
+            .ifEmpty { forecast.daily.take(10) }
+    }
     // Referans ölçek: görünen tüm günlerin (en fazla 10) geçerli min/maks çiftleri.
     // Böylece ilk 7 gün de dahil tüm çubuklar aynı ölçekte karşılaştırılabilir kalır.
     val rangeScale: DailyRangeScale? = ChartMath.dailyRangeScale(days)
-    val title = when {
-        days.isEmpty() -> "Günlük tahmin"
-        days.size >= 10 -> "10 günlük tahmin"
-        else -> "${days.size} günlük tahmin"
-    }
     Column(modifier = Modifier.fillMaxWidth()) {
-        SectionTitle(title)
-        if (days.isNotEmpty() && days.size < 10) {
-            Spacer(Modifier.height(2.dp))
-            val note = if (settings.model == ForecastModel.AUTO) {
-                "Bu konum için ${days.size} günlük veri sağlandı."
-            } else {
-                "${settings.model.label} bu konum için ${days.size} günlük veri sağladı."
-            }
-            Text(
-                text = note,
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.muted
-            )
-        }
+        SectionHeader(
+            title = "Günlük",
+            meta = if (days.isEmpty()) null else "${days.size} gün"
+        )
         Spacer(Modifier.height(8.dp))
         if (days.isEmpty()) {
             Text(
-                text = "Günlük tahmin verisi yok.",
+                text = "Günlük tahmin yok.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.muted
             )
@@ -1353,125 +2035,6 @@ private fun DailyRangeBar(
                 cornerRadius = CornerRadius(segmentHeight / 2f, segmentHeight / 2f)
             )
         }
-    }
-}
-
-@Composable
-private fun AirQualitySection(cached: CachedWeather) {
-    val palette = LocalRasitPalette.current
-    val air = cached.airQuality
-    Column(modifier = Modifier.fillMaxWidth()) {
-        SectionTitle("Hava kalitesi")
-        Spacer(Modifier.height(8.dp))
-        if (air == null) {
-            Text(
-                text = if (cached.airQualityFailed) {
-                    "Hava kalitesi verisi alınamadı."
-                } else {
-                    "Hava kalitesi verisi yok."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = palette.muted
-            )
-        } else {
-            AirQualityBody(air)
-        }
-    }
-}
-
-@Composable
-private fun AirQualityBody(air: AirQuality) {
-    val palette = LocalRasitPalette.current
-    val aqi = air.europeanAqi
-    val aqiColor = when {
-        aqi == null -> palette.muted
-        aqi <= 40 -> palette.accent
-        aqi <= 60 -> palette.text
-        else -> palette.warn
-    }
-    val shape = RoundedCornerShape(12.dp)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .border(1.dp, palette.border, shape)
-            .background(palette.surface)
-            .padding(horizontal = 14.dp, vertical = 14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                text = aqi?.toString() ?: "—",
-                style = MaterialTheme.typography.headlineMedium.tnum(),
-                color = aqiColor
-            )
-            Spacer(Modifier.width(8.dp))
-            Column {
-                Text(
-                    text = "Avrupa AQI",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.muted
-                )
-                Text(
-                    text = Units.aqiCategory(aqi),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = aqiColor
-                )
-            }
-        }
-        Spacer(Modifier.height(14.dp))
-        Hairline()
-        Spacer(Modifier.height(12.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            PollutantColumn("PM2.5", air.pm25, Modifier.weight(1f))
-            PollutantColumn("PM10", air.pm10, Modifier.weight(1f))
-            PollutantColumn("O₃", air.ozone, Modifier.weight(1f))
-            PollutantColumn("NO₂", air.nitrogenDioxide, Modifier.weight(1f))
-        }
-        Spacer(Modifier.height(14.dp))
-        Text(
-            text = "Polen",
-            style = MaterialTheme.typography.labelMedium,
-            color = palette.muted
-        )
-        Spacer(Modifier.height(4.dp))
-        val pollen = air.pollenValues
-        val active = pollen.filter { it.second > 0.0 }
-        val pollenText = when {
-            pollen.isEmpty() -> "Polen verisi yok."
-            active.isEmpty() -> "Polen ölçümü düşük."
-            else -> active.joinToString(" · ") { "${it.first}: ${Units.formatPollen(it.second)}" }
-        }
-        Text(
-            text = pollenText,
-            style = MaterialTheme.typography.bodyMedium.tnum(),
-            color = palette.text
-        )
-    }
-}
-
-@Composable
-private fun PollutantColumn(label: String, value: Double?, modifier: Modifier = Modifier) {
-    val palette = LocalRasitPalette.current
-    Column(modifier = modifier) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = palette.muted
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = Units.formatNumber(value ?: Double.NaN, 1),
-            style = MaterialTheme.typography.bodyMedium.tnum(),
-            color = palette.text
-        )
-        Text(
-            text = "µg/m³",
-            style = MaterialTheme.typography.labelSmall,
-            color = palette.muted
-        )
     }
 }
 

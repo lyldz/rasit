@@ -432,7 +432,7 @@ class WidgetCurveTest {
     @Test
     fun paletteSpec_matchesArduazAndStoneLightAndPureOledDarkWithContrast() {
         assertEquals(0xFFF5F4EF.toInt(), WidgetPaletteSpec.LIGHT_BACKGROUND)
-        assertEquals(0xFFECEAE2.toInt(), WidgetPaletteSpec.LIGHT_SURFACE)
+        assertEquals(0xFFE6E4DC.toInt(), WidgetPaletteSpec.LIGHT_SURFACE)
         assertEquals(0xFF285875.toInt(), WidgetPaletteSpec.LIGHT_ACCENT)
         assertEquals(0xFF9A4D0D.toInt(), WidgetPaletteSpec.LIGHT_WARN)
         assertEquals(0xFF000000.toInt(), WidgetPaletteSpec.DARK_BACKGROUND)

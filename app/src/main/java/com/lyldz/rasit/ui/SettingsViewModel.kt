@@ -10,6 +10,10 @@ import com.lyldz.rasit.data.Updater
 import com.lyldz.rasit.data.UpdaterService
 import com.lyldz.rasit.data.local.SettingsRepository
 import com.lyldz.rasit.data.model.Settings
+import com.lyldz.rasit.data.weather.DefaultServerProbe
+import com.lyldz.rasit.data.weather.ServerProbe
+import com.lyldz.rasit.data.weather.ServerProbeMessages
+import com.lyldz.rasit.data.weather.ServerProbeResult
 import com.lyldz.rasit.di.AppContainer
 import com.lyldz.rasit.di.AppForegroundState
 import kotlinx.coroutines.CancellationException
@@ -18,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -35,15 +40,53 @@ data class InstallRequest(
     val apkFile: File
 )
 
+/**
+ * "Bağlantıyı test et" akışının arayüz durumu.
+ *
+ * [Success] yalnız sunucu erişilebilir olduğunda (2xx) oluşur; [latencyMs] ölçülen
+ * gidiş-dönüş süresidir. [Failure] kullanıcıya gösterilecek net Türkçe mesajı taşır
+ * (geçersiz adres doğrulaması dahil).
+ */
+sealed interface ServerTestUiState {
+    data object Idle : ServerTestUiState
+    data object Testing : ServerTestUiState
+    data class Success(val latencyMs: Long?) : ServerTestUiState
+    data class Failure(val message: String) : ServerTestUiState
+}
+
 /** Ayarlar ve uygulama içi güncelleme akışı (denetle/indir/kurulum/resume/iptal). */
 class SettingsViewModel(
     private val settingsRepository: SettingsRepository,
     private val updaterService: UpdaterService,
-    private val foregroundState: AppForegroundState
+    private val foregroundState: AppForegroundState,
+    private val serverProbe: ServerProbe = DefaultServerProbe()
 ) : ViewModel() {
 
     val settings: StateFlow<Settings> = settingsRepository.settings
         .stateIn(viewModelScope, SharingStarted.Eagerly, Settings())
+
+    /**
+     * Depodan ilk gerçek ayar okundu mu? [settings] `SharingStarted.Eagerly` ile başlangıçta
+     * varsayılan `Settings()` yayınladığı için onboarding gibi "ilk açılış" kararları bu
+     * bayrak `true` olmadan değerlendirilmemelidir (aksi halde her açılışta bir an
+     * onboarding görünebilir).
+     */
+    private val _settingsLoaded = MutableStateFlow(false)
+    val settingsLoaded: StateFlow<Boolean> = _settingsLoaded.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            try {
+                settingsRepository.settings.first()
+                _settingsLoaded.value = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Depo okunamazsa kullanıcıyı sonsuz beklemede bırakma; varsayılanlarla devam et.
+                _settingsLoaded.value = true
+            }
+        }
+    }
 
     private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
@@ -58,10 +101,66 @@ class SettingsViewModel(
     private val updateAttempt = AtomicInteger(0)
     private var nextInstallRequestId = 0L
 
+    private val _serverTestState = MutableStateFlow<ServerTestUiState>(ServerTestUiState.Idle)
+    val serverTestState: StateFlow<ServerTestUiState> = _serverTestState.asStateFlow()
+    private var serverTestJob: Job? = null
+    private val serverTestAttempt = AtomicInteger(0)
+
     fun updateSettings(transform: (Settings) -> Settings) {
         viewModelScope.launch {
             settingsRepository.update(transform)
         }
+    }
+
+    /**
+     * Kayıtlı ya da girilen kendi sunucu adresine `OPTIONS /v1/forecast` probu atar.
+     *
+     * - [url] boş/`null` ise kayıtlı `customServerUrl` kullanılır.
+     * - Adres geçersizse prob atılmaz; doğrulama mesajı [ServerTestUiState.Failure] olur.
+     * - Aynı anda tek test çalışır: [ServerTestUiState.Testing] sırasında yeni çağrı yok sayılır.
+     * - ViewModel temizlenince (veya [resetServerTest] çağrılınca) uçuşan test iptal edilir;
+     *   geç dönen eski sonuç yeni durumu ezmez.
+     */
+    fun testServer(url: String?) {
+        val entered = url?.trim().orEmpty()
+        val raw = entered.ifEmpty { settings.value.customServerUrl.trim() }
+        val validationError = Settings.validateHttpsUrl(raw, ServerProbeMessages.BLANK_URL)
+        if (validationError != null) {
+            serverTestAttempt.incrementAndGet()
+            serverTestJob?.cancel()
+            serverTestJob = null
+            _serverTestState.value = ServerTestUiState.Failure(validationError)
+            return
+        }
+        if (_serverTestState.value is ServerTestUiState.Testing) return
+        serverTestJob?.cancel()
+        val attempt = serverTestAttempt.incrementAndGet()
+        val baseUrl = Settings.normalizeCustomServerUrl(raw)
+        _serverTestState.value = ServerTestUiState.Testing
+        serverTestJob = viewModelScope.launch {
+            val result = try {
+                serverProbe.probe(baseUrl)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ServerProbeResult(ok = false, latencyMs = null, message = ServerProbeMessages.GENERIC)
+            }
+            if (serverTestAttempt.get() != attempt) return@launch
+            serverTestJob = null
+            _serverTestState.value = if (result.ok) {
+                ServerTestUiState.Success(result.latencyMs)
+            } else {
+                ServerTestUiState.Failure(result.message)
+            }
+        }
+    }
+
+    /** Uçuşan bağlantı testini iptal eder ve sonucu temizler (ör. adres alanı değişince). */
+    fun resetServerTest() {
+        serverTestAttempt.incrementAndGet()
+        serverTestJob?.cancel()
+        serverTestJob = null
+        _serverTestState.value = ServerTestUiState.Idle
     }
 
     private fun isAppInForeground(): Boolean = foregroundState.isForeground.value
@@ -83,7 +182,7 @@ class SettingsViewModel(
             if (updateAttempt.get() == attempt) {
                 _updateState.value = when {
                     info == null -> UpdateUiState.Failed(
-                        "Güncelleme bilgisi alınamadı. İnternet bağlantınızı kontrol edip tekrar deneyin."
+                        "Güncelleme bilgisi alınamadı. İnterneti kontrol edip tekrar deneyin."
                     )
                     Updater.isNewer(info.version, BuildConfig.VERSION_NAME) -> UpdateUiState.Available(info)
                     else -> UpdateUiState.UpToDate
@@ -131,9 +230,12 @@ class SettingsViewModel(
                 }
                 _updateState.value = when (result) {
                     DownloadResult.HashMismatch ->
-                        UpdateUiState.Failed("İndirilen dosyanın SHA-256 özeti uyuşmuyor. Güncelleme iptal edildi.", info)
+                        UpdateUiState.Failed(
+                            "İndirilen dosya bütünlük kontrolünden geçmedi; güvenlik için iptal edildi.",
+                            info
+                        )
                     DownloadResult.NetworkError ->
-                        UpdateUiState.Failed("Ağ hatası: güncelleme indirilemedi. İnternet bağlantınızı kontrol edip tekrar deneyin.", info)
+                        UpdateUiState.Failed("Ağ hatası: güncelleme indirilemedi. İnterneti kontrol edip tekrar deneyin.", info)
                     DownloadResult.IncompatibleApk ->
                         UpdateUiState.Failed(
                             "İndirilen APK bu uygulamayla uyumlu değil (paket adı, sürüm veya imza farklı). " +
@@ -142,9 +244,9 @@ class SettingsViewModel(
                             info
                         )
                     DownloadResult.Failed ->
-                        UpdateUiState.Failed("Güncelleme indirilemedi. Lütfen tekrar deneyin.", info)
+                        UpdateUiState.Failed("Güncelleme indirilemedi. Tekrar deneyin.", info)
                     is DownloadResult.Ok ->
-                        UpdateUiState.Failed("Güncelleme indirilemedi. Lütfen tekrar deneyin.", info)
+                        UpdateUiState.Failed("Güncelleme indirilemedi. Tekrar deneyin.", info)
                 }
             } catch (e: CancellationException) {
                 if (updateAttempt.get() == attempt) {
@@ -166,7 +268,7 @@ class SettingsViewModel(
     private fun launchInstall(info: UpdateInfo, apkFile: File) {
         if (!apkFile.exists()) {
             _updateState.value = UpdateUiState.Failed(
-                "İndirilen güncelleme dosyası bulunamadı. Lütfen güncellemeyi yeniden indirin.",
+                "İndirilen güncelleme dosyası bulunamadı. Güncellemeyi yeniden indirin.",
                 info
             )
             return
@@ -252,6 +354,7 @@ class SettingsViewModelFactory(private val container: AppContainer) : ViewModelP
     override fun <T : ViewModel> create(modelClass: Class<T>): T = SettingsViewModel(
         settingsRepository = container.settingsRepository,
         updaterService = container.updaterService,
-        foregroundState = container.foregroundState
+        foregroundState = container.foregroundState,
+        serverProbe = container.serverProbe
     ) as T
 }

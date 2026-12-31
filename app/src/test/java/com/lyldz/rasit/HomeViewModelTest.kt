@@ -14,9 +14,11 @@ import com.lyldz.rasit.radar.RadarContextPolicy
 import com.lyldz.rasit.ui.HomeViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -304,16 +306,16 @@ class HomeViewModelTest {
             val cancelAfterRemove = deps.notifications.cancelCount.get()
             val showsAfterRemove = deps.notifications.liveShows.size
 
-            // Şehir yokken açma ek bildirim/iptal çağrısı üretmez.
+            // P1-01: şehir/önbellek yokken açma da eski canlı bildirimi temizler (iptal çağrısı).
             settingsVm.updateSettings { it.copy(liveNotificationEnabled = true) }
             advanceUntilIdle()
-            assertEquals(cancelAfterRemove, deps.notifications.cancelCount.get())
+            assertEquals(cancelAfterRemove + 1, deps.notifications.cancelCount.get())
             assertEquals(showsAfterRemove, deps.notifications.liveShows.size)
 
-            // Şehir yokken kapatma iptal çağrısı üretir.
+            // Şehir yokken kapatma da iptal çağrısı üretir.
             settingsVm.updateSettings { it.copy(liveNotificationEnabled = false) }
             advanceUntilIdle()
-            assertEquals(cancelAfterRemove + 1, deps.notifications.cancelCount.get())
+            assertEquals(cancelAfterRemove + 2, deps.notifications.cancelCount.get())
         } finally {
             homeVm.viewModelScope.cancel()
             settingsVm.viewModelScope.cancel()
@@ -704,4 +706,251 @@ class HomeViewModelTest {
             emptyVm.viewModelScope.cancel()
         }
     }
+
+    // ------------------------------------------------------------ v0.2.0: çoklu şehir önbelleği
+
+    @Test
+    fun cityCaches_holdsEveryRegisteredCity_updatesOnRefresh_andPrunesRemoved() = vmTest {
+        val cityA = testCity("a", "İstanbul")
+        val cityB = testCity("b", "Ankara")
+        val deps = TestContainer(cities = FakeCityRepository(listOf(cityA, cityB), cityA.id))
+        deps.cacheStore.entries["a"] = testCached(fetchedAt = 1_000L, temperatureC = 10.0)
+        deps.cacheStore.entries["b"] = testCached(fetchedAt = 2_000L, temperatureC = 20.0)
+        deps.weather.autoRespond = { city, _, _ ->
+            RefreshOutcome(
+                testCached(
+                    fetchedAt = 5_000L,
+                    temperatureC = if (city.id == "a") 12.0 else 22.0
+                ),
+                null
+            )
+        }
+        val vm = deps.homeViewModel()
+        try {
+            advanceUntilIdle()
+            // Tüm kayıtlı şehirlerin önbelleği diskten yüklenir (seçili olmayan dahil).
+            assertEquals(setOf("a", "b"), vm.cityCaches.value.keys)
+            assertEquals(12.0, vm.cityCaches.value.getValue("a").forecast.current.temperatureC, 0.0)
+            assertEquals(20.0, vm.cityCaches.value.getValue("b").forecast.current.temperatureC, 0.0)
+
+            // Şehir değişimi: seçili olmayan şehrin kaydı korunur, yeni seçili tazelenir.
+            deps.cities.selectCity("b")
+            advanceUntilIdle()
+            assertEquals(12.0, vm.cityCaches.value.getValue("a").forecast.current.temperatureC, 0.0)
+            assertEquals(22.0, vm.cityCaches.value.getValue("b").forecast.current.temperatureC, 0.0)
+            assertEquals(22.0, vm.home.value.cached!!.forecast.current.temperatureC, 0.0)
+            assertEquals("b", vm.home.value.city?.id)
+
+            // Silinen şehrin kaydı temizlenir; kalan şehir seçili olur.
+            deps.cities.removeCity("b")
+            advanceUntilIdle()
+            assertEquals(setOf("a"), vm.cityCaches.value.keys)
+            assertEquals("a", vm.home.value.city?.id)
+            assertEquals("a", deps.cities.selectedState.value)
+            assertEquals(12.0, vm.cityCaches.value.getValue("a").forecast.current.temperatureC, 0.0)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun cityCaches_failedRefreshWithoutCachedData_keepsPreviousEntry() = vmTest {
+        val cityA = testCity("a", "İstanbul")
+        val deps = TestContainer(cities = FakeCityRepository(listOf(cityA), cityA.id))
+        deps.cacheStore.entries["a"] = testCached(fetchedAt = 1_000L, temperatureC = 10.0)
+        deps.weather.autoRespond = { _, _, _ -> RefreshOutcome(null, WeatherError.Network) }
+        val vm = deps.homeViewModel()
+        try {
+            advanceUntilIdle()
+            assertEquals("a", vm.home.value.city?.id)
+            assertEquals(10.0, vm.cityCaches.value.getValue("a").forecast.current.temperatureC, 0.0)
+            assertEquals(10.0, vm.home.value.cached!!.forecast.current.temperatureC, 0.0)
+            assertEquals(WeatherError.Network, vm.home.value.error)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun cityCaches_lateRefreshForRemovedCityIsNotReinserted() = vmTest {
+        val cityA = testCity("a", "İstanbul")
+        val cityB = testCity("b", "Ankara")
+        val deps = TestContainer(cities = FakeCityRepository(listOf(cityA, cityB), cityA.id))
+        deps.cacheStore.entries["a"] = testCached(fetchedAt = 1_000L, temperatureC = 10.0)
+        deps.cacheStore.entries["b"] = testCached(fetchedAt = 2_000L, temperatureC = 20.0)
+        deps.weather.ignoreCancellation = true
+        deps.weather.autoRespond = null
+        val vm = deps.homeViewModel()
+        try {
+            advanceUntilIdle()
+            assertEquals("a", vm.home.value.city?.id)
+
+            // A'nın yenilemesi tamamlanmadan B'ye geç, sonra B'yi sil.
+            deps.cities.selectCity("b")
+            advanceUntilIdle()
+            val bCall = deps.weather.calls.last { it.city.id == "b" }
+            deps.cities.removeCity("b")
+            advanceUntilIdle()
+            assertEquals(setOf("a"), vm.cityCaches.value.keys)
+
+            // Silinen şehir için geç gelen başarılı yanıt haritaya geri yazılmaz.
+            bCall.outcome.complete(RefreshOutcome(testCached(fetchedAt = 9_000L, temperatureC = 25.0), null))
+            advanceUntilIdle()
+            assertFalse(vm.cityCaches.value.containsKey("b"))
+            assertEquals("a", vm.home.value.city?.id)
+
+            // Kalan şehrin yenilemesi tamamlanınca harita güncellenir.
+            deps.weather.calls.last { it.city.id == "a" }.outcome.complete(
+                RefreshOutcome(testCached(fetchedAt = 9_500L, temperatureC = 11.0), null)
+            )
+            advanceUntilIdle()
+            assertEquals(11.0, vm.cityCaches.value.getValue("a").forecast.current.temperatureC, 0.0)
+            assertEquals(11.0, vm.home.value.cached!!.forecast.current.temperatureC, 0.0)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    // ------------------------------------------------------------ v0.2.0: canlı saat / rainSignal
+
+    @Test
+    fun rainSignal_recomputesWithLiveClockTicks() = vmTest {
+        val cityA = testCity("a", "İstanbul")
+        val deps = TestContainer(cities = FakeCityRepository(listOf(cityA), cityA.id))
+        val baseNow = 1_000_000_000_000L
+        deps.cacheStore.entries["a"] = testCached(fetchedAt = baseNow, temperatureC = 10.0)
+        val ticker = MutableStateFlow(baseNow + 10L * 60_000L)
+        val vm = HomeViewModel(
+            settingsRepository = deps.settings,
+            cityRepository = deps.cities,
+            weatherRepository = deps.weather,
+            notificationHelper = deps.notifications,
+            widgetUpdater = deps.widgets,
+            locationProvider = deps.location,
+            cityCatalog = deps.catalog,
+            clockTicker = ticker
+        )
+        try {
+            advanceUntilIdle()
+            val fresh = vm.rainSignal.value
+            assertNotNull(fresh)
+            assertEquals("İstanbul", fresh!!.cityName)
+            assertFalse(fresh.isStale)
+            assertEquals(10L * 60_000L, fresh.ageMs)
+
+            // 60 sn'lik canlı saat tiki: yaş ve bayatlık önbellekteki current.time'a değil,
+            // canlı saate göre yeniden hesaplanır (Radar bağlam satırı tazeliği doğru kalır).
+            ticker.value = baseNow + 61L * 60_000L
+            advanceUntilIdle()
+            val stale = vm.rainSignal.value
+            assertNotNull(stale)
+            assertTrue(stale!!.isStale)
+            assertEquals(61L * 60_000L, stale.ageMs)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun rainSignal_emptyCity_remainsNullWithClockTicker() = vmTest {
+        val deps = TestContainer()
+        val ticker = MutableStateFlow(1_000_000L)
+        val vm = HomeViewModel(
+            settingsRepository = deps.settings,
+            cityRepository = deps.cities,
+            weatherRepository = deps.weather,
+            notificationHelper = deps.notifications,
+            widgetUpdater = deps.widgets,
+            locationProvider = deps.location,
+            cityCatalog = deps.catalog,
+            clockTicker = ticker
+        )
+        try {
+            advanceUntilIdle()
+            assertNull(vm.rainSignal.value)
+            ticker.value = 2_000_000L
+            advanceUntilIdle()
+            assertNull(vm.rainSignal.value)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+
+    // ------------------------------------------------------------ v0.2.0: P1-01 canlı bildirim
+
+    @Test
+    fun cachelessRefreshFailure_cancelsLiveNotification() = vmTest {
+        val cityA = testCity("a", "A")
+        val deps = TestContainer(cities = FakeCityRepository(listOf(cityA), cityA.id))
+        deps.weather.autoRespond = { _, _, _ -> RefreshOutcome(null, WeatherError.Network) }
+        val vm = deps.homeViewModel()
+        try {
+            advanceUntilIdle()
+            assertEquals("a", vm.home.value.city?.id)
+            assertNull(vm.home.value.cached)
+            assertEquals(WeatherError.Network, vm.home.value.error)
+            assertTrue(deps.notifications.liveShows.isEmpty())
+            // loadCity başındaki temizlik + hata/önbelleksiz dalı: eski bildirim kalmaz.
+            assertTrue(deps.notifications.cancelCount.get() >= 2)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun citySwitchToUncachedCity_withFailedRefresh_cancelsOldLiveNotification() = vmTest {
+        val cityA = testCity("a", "A")
+        val cityB = testCity("b", "B")
+        val deps = TestContainer(cities = FakeCityRepository(listOf(cityA, cityB), cityA.id))
+        deps.cacheStore.entries["a"] = testCached(fetchedAt = 1_000L, temperatureC = 10.0)
+        deps.weather.autoRespond = { city, _, _ ->
+            if (city.id == "b") {
+                RefreshOutcome(null, WeatherError.Network)
+            } else {
+                RefreshOutcome(deps.cacheStore.entries[city.id], null)
+            }
+        }
+        val vm = deps.homeViewModel()
+        try {
+            advanceUntilIdle()
+            // A şehrinin canlı bildirimi gösterildi (önce önbellekten, sonra başarılı yenilemeden).
+            assertEquals(2, deps.notifications.liveShows.count { it.cityName == "A" })
+            val cancelBefore = deps.notifications.cancelCount.get()
+            val showsBefore = deps.notifications.liveShows.size
+
+            // B'ye geç: önbellek yok, yenileme ağ hatasıyla düşüyor → A'nın bildirimi kalmaz.
+            deps.cities.selectCity("b")
+            advanceUntilIdle()
+            assertEquals("b", vm.home.value.city?.id)
+            assertNull(vm.home.value.cached)
+            assertEquals(WeatherError.Network, vm.home.value.error)
+            assertEquals(showsBefore, deps.notifications.liveShows.size)
+            assertTrue(deps.notifications.cancelCount.get() >= cancelBefore + 2)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun syncLiveNotification_withoutCachedData_cancelsEvenWhenLiveEnabled() = vmTest {
+        val cityA = testCity("a", "A")
+        val deps = TestContainer(cities = FakeCityRepository(listOf(cityA), cityA.id))
+        deps.weather.autoRespond = { _, _, _ -> RefreshOutcome(null, null) }
+        val vm = deps.homeViewModel()
+        try {
+            advanceUntilIdle()
+            assertEquals("a", vm.home.value.city?.id)
+            assertNull(vm.home.value.cached)
+            assertTrue(deps.notifications.liveShows.isEmpty())
+            val cancelBefore = deps.notifications.cancelCount.get()
+            // Şehir var ama gösterilecek önbellek yok; canlı bildirim açık olsa bile eski
+            // bildirim iptal edilir (P1-01).
+            vm.syncLiveNotification()
+            assertEquals(cancelBefore + 1, deps.notifications.cancelCount.get())
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
 }

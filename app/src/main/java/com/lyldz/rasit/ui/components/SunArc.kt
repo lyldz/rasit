@@ -81,7 +81,7 @@ fun SunArc(
             .clip(shape)
             .border(1.dp, palette.border, shape)
             .background(palette.surface)
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
             .semantics(mergeDescendants = true) { contentDescription = description }
     ) {
         Row(
@@ -92,25 +92,21 @@ fun SunArc(
                 text = "Gün ışığı",
                 style = MaterialTheme.typography.labelMedium,
                 color = palette.muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             Text(
                 text = SunArcCalculator.formatDuration(state.daylightMinutes),
                 style = MaterialTheme.typography.labelMedium.tnum(),
                 color = palette.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.End,
                 modifier = Modifier.weight(1f)
             )
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp)
+                .height(40.dp)
         ) {
             val w = size.width
             val h = size.height
@@ -188,7 +184,7 @@ fun SunArc(
                 )
             }
         }
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(4.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically

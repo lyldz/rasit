@@ -45,7 +45,7 @@ data class RasitPalette(
 
 val LightPalette = RasitPalette(
     background = Color(0xFFF5F4EF),
-    surface = Color(0xFFECEAE2),
+    surface = Color(0xFFE6E4DC),
     border = Color(0xFFD7D3C8),
     text = Color(0xFF17191C),
     muted = Color(0xFF535A61),

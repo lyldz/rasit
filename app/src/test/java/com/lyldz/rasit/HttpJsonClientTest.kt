@@ -5,11 +5,17 @@ import com.lyldz.rasit.data.model.WeatherException
 import com.lyldz.rasit.data.weather.HttpOfflineException
 import com.lyldz.rasit.data.weather.HttpRateLimitException
 import com.lyldz.rasit.data.weather.HttpJsonClient
+import com.lyldz.rasit.data.weather.HttpTimeoutException
+import com.lyldz.rasit.data.weather.HttpTlsException
 import com.lyldz.rasit.data.weather.RetryAfter
 import com.lyldz.rasit.data.weather.RetryAfterParser
+import com.lyldz.rasit.util.HttpCancellation
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -19,16 +25,24 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLHandshakeException
 
 class HttpJsonClientTest {
 
@@ -482,6 +496,356 @@ class HttpJsonClientTest {
         }
     }
 
+    @Test
+    fun get_socketTimeoutOnResponseCode_isDistinguishedAsTimeoutException() = runBlocking {
+        val client = HttpJsonClient(
+            initialUrlValidator = { true },
+            redirectValidator = { _, _ -> false },
+            openConnection = { url ->
+                StubConnection(url, codeFailure = { throw SocketTimeoutException("okuma zaman aşımı") })
+            }
+        )
+        try {
+            client.get("https://yavas.example/v1/forecast")
+            fail("SocketTimeoutException HttpTimeoutException'a dönmeliydi")
+        } catch (e: HttpTimeoutException) {
+            assertTrue(e.message.orEmpty().contains("zamanında"))
+        }
+    }
+
+    @Test
+    fun get_socketTimeoutWhileReadingBody_isDistinguishedAsTimeoutException() = runBlocking {
+        val client = HttpJsonClient(
+            initialUrlValidator = { true },
+            redirectValidator = { _, _ -> false },
+            openConnection = { url ->
+                StubConnection(url, bodyFailure = { throw SocketTimeoutException("gövde zaman aşımı") })
+            }
+        )
+        try {
+            client.get("https://yavas.example/v1/forecast")
+            fail("Gövde okuma zaman aşımı HttpTimeoutException'a dönmeliydi")
+        } catch (e: HttpTimeoutException) {
+            assertTrue(e.message.orEmpty().contains("zamanında"))
+        }
+    }
+
+    @Test
+    fun get_sslHandshakeFailure_isDistinguishedAsTlsException() = runBlocking {
+        val client = HttpJsonClient(
+            initialUrlValidator = { true },
+            redirectValidator = { _, _ -> false },
+            openConnection = { url ->
+                StubConnection(url, codeFailure = { throw SSLHandshakeException("sertifika doğrulanamadı") })
+            }
+        )
+        try {
+            client.get("https://bozuk-tls.example/v1/forecast")
+            fail("TLS hatası HttpTlsException'a dönmeliydi")
+        } catch (e: HttpTlsException) {
+            assertTrue(e.message.orEmpty().contains("TLS"))
+        }
+    }
+
+    @Test
+    fun options_setsCorsPreflightHeadersAndUsesOptionsMethod() = runBlocking {
+        val conn = RecordingConnection(URL("https://ornek.tailnet.ts.net:8445/v1/forecast"))
+        val client = HttpJsonClient(
+            initialUrlValidator = { true },
+            redirectValidator = { _, _ -> false },
+            openConnection = { conn }
+        )
+        assertEquals("", client.options("https://ornek.tailnet.ts.net:8445/v1/forecast"))
+
+        // Open-Meteo OPTIONS'u yalnız CORS preflight başlıklarıyla 200 döner; başlıksız 404.
+        assertEquals("OPTIONS", conn.requestMethod)
+        assertEquals(HttpJsonClient.OPTIONS_ORIGIN, conn.requestHeaders["Origin"])
+        assertEquals(
+            HttpJsonClient.OPTIONS_REQUEST_METHOD,
+            conn.requestHeaders["Access-Control-Request-Method"]
+        )
+        assertEquals("*/*", conn.requestHeaders["Accept"])
+        assertTrue(conn.requestHeaders["User-Agent"].orEmpty().startsWith("Rasit/"))
+    }
+
+    @Test
+    fun options_acceptsEmptyBodyFromLocalServer() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        val methods = CopyOnWriteArrayList<String>()
+        server.createContext("/v1/forecast") { exchange ->
+            methods += exchange.requestMethod
+            exchange.sendResponseHeaders(200, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            assertEquals("", localClient(port).options("http://127.0.0.1:$port/v1/forecast"))
+            assertEquals(listOf("OPTIONS"), methods)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun options_sendsCorsHeadersOverRealJdkConnectionWhenTestJvmAllowsIt() = runBlocking {
+        // JDK HttpURLConnection, Origin / Access-Control-Request-Method başlıklarını
+        // varsayılan olarak sessizce düşürür (Android'de düşmez). Test JVM'inde
+        // `sun.net.http.allowRestrictedHeaders=true` açıksa gerçek uçtan uca doğrulanır;
+        // kapalıysa bu test atlanır (başlıklar ayrı testte fake bağlantıyla doğrulanır).
+        Assume.assumeTrue(
+            "Test JVM'i restricted header filtresini açmadı",
+            System.getProperty("sun.net.http.allowRestrictedHeaders") == "true"
+        )
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        val seen = CopyOnWriteArrayList<Triple<String, String?, String?>>()
+        server.createContext("/v1/forecast") { exchange ->
+            val origin = exchange.requestHeaders.getFirst("Origin")
+            val requestMethod = exchange.requestHeaders.getFirst("Access-Control-Request-Method")
+            if (exchange.requestMethod == "OPTIONS" && origin != null && requestMethod != null) {
+                seen += Triple(exchange.requestMethod, origin, requestMethod)
+                exchange.sendResponseHeaders(200, -1)
+            } else {
+                // Open-Meteo davranışı: CORS preflight başlıkları olmayan OPTIONS 404 döner.
+                val bytes = """{"error":true,"reason":"Not Found"}""".toByteArray(Charsets.UTF_8)
+                exchange.responseHeaders.add("Content-Type", "application/json")
+                exchange.sendResponseHeaders(404, bytes.size.toLong())
+                exchange.responseBody.use { it.write(bytes) }
+            }
+            exchange.close()
+        }
+        server.start()
+        try {
+            val client = localClient(port)
+            assertEquals("", client.options("http://127.0.0.1:$port/v1/forecast"))
+            assertEquals(
+                listOf(
+                    Triple("OPTIONS", HttpJsonClient.OPTIONS_ORIGIN, HttpJsonClient.OPTIONS_REQUEST_METHOD)
+                ),
+                seen
+            )
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun options_usesOptionsMethodAndMapsNon2xxToServerError() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        val methods = CopyOnWriteArrayList<String>()
+        server.createContext("/v1/forecast") { exchange ->
+            methods += exchange.requestMethod
+            if (exchange.requestMethod == "OPTIONS") {
+                exchange.sendResponseHeaders(404, -1)
+            } else {
+                exchange.sendResponseHeaders(200, -1)
+            }
+            exchange.close()
+        }
+        server.start()
+        try {
+            val client = localClient(port)
+            try {
+                client.options("http://127.0.0.1:$port/v1/forecast")
+                fail("OPTIONS 404 WeatherException(Server(404)) döndürmeliydi")
+            } catch (e: WeatherException) {
+                val serverError = e.error as WeatherError.Server
+                assertEquals(404, serverError.code)
+            }
+            assertEquals(listOf("OPTIONS"), methods)
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun options_followsTrustedRedirectAndRejectsUntrustedRedirect() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val port = server.address.port
+        server.createContext("/start") { exchange ->
+            exchange.responseHeaders.add("Location", "/final")
+            exchange.sendResponseHeaders(302, -1)
+            exchange.close()
+        }
+        server.createContext("/final") { exchange ->
+            exchange.sendResponseHeaders(200, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val client = localClient(port)
+            assertEquals("", client.options("http://127.0.0.1:$port/start"))
+
+            val rejecting = HttpJsonClient(
+                initialUrlValidator = { it.host == "127.0.0.1" && it.port == port },
+                redirectValidator = { _, _ -> false }
+            )
+            try {
+                rejecting.options("http://127.0.0.1:$port/start")
+                fail("Güvenilmeyen yönlendirme reddedilmeliydi")
+            } catch (e: WeatherException) {
+                assertEquals(WeatherError.Network, e.error)
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun cancelScope_disconnectsExactlyOnceOnCancellationOrNormalDispose() = runBlocking {
+        // 1) İptal önce: handler bağlantıyı kapatır; disposeAndDisconnect ikinci kez kapatmaz.
+        val cancelledJob = Job()
+        val cancelScope = HttpCancellation.CancelScope(cancelledJob)
+        val cancelConn = StubConnection(URL("https://ornek.tailnet.ts.net:8445/v1/forecast"))
+        cancelScope.attach(cancelConn)
+        cancelledJob.cancel()
+        withTimeout(3_000) { while (cancelConn.disconnects.get() == 0) delay(10) }
+        cancelScope.disposeAndDisconnect()
+        delay(150)
+        assertEquals(1, cancelConn.disconnects.get())
+
+        // 2) Normal çıkış önce: dispose kapatır; sonraki iptal handler'ı devre dışı olduğu için ikinci kez kapatmaz.
+        val normalJob = Job()
+        val normalScope = HttpCancellation.CancelScope(normalJob)
+        val normalConn = StubConnection(URL("https://ornek.tailnet.ts.net:8445/v1/forecast"))
+        normalScope.attach(normalConn)
+        normalScope.disposeAndDisconnect()
+        withTimeout(3_000) { while (normalConn.disconnects.get() == 0) delay(10) }
+        normalJob.cancel()
+        delay(150)
+        assertEquals(1, normalConn.disconnects.get())
+
+        // 3) disposeAndDisconnect idempotent: ikinci çağrı yeni disconnect üretmez.
+        normalScope.disposeAndDisconnect()
+        delay(100)
+        assertEquals(1, normalConn.disconnects.get())
+    }
+
+    @Test
+    fun get_cancellationWhileWaitingForResponseCodeDisconnectsExactlyOnce() = runBlocking {
+        val requestStarted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val disconnects = AtomicInteger(0)
+        val conn = object : HttpURLConnection(URL("https://yavas.example/v1/forecast")) {
+            override fun connect() = Unit
+            override fun disconnect() {
+                disconnects.incrementAndGet()
+            }
+
+            override fun usingProxy(): Boolean = false
+            override fun getResponseCode(): Int {
+                requestStarted.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                throw IOException("istek iptal edildi")
+            }
+        }
+        val client = HttpJsonClient(
+            initialUrlValidator = { true },
+            redirectValidator = { _, _ -> false },
+            openConnection = { conn }
+        )
+        val job = launch(Dispatchers.Default) {
+            runCatching { client.get("https://yavas.example/v1/forecast") }
+        }
+        assertTrue(requestStarted.await(5, TimeUnit.SECONDS))
+        delay(100)
+        job.cancel()
+        release.countDown()
+        withTimeout(3_000) { job.join() }
+        assertTrue(job.isCancelled)
+        withTimeout(3_000) { while (disconnects.get() == 0) delay(10) }
+        delay(200)
+        assertEquals(1, disconnects.get())
+    }
+
+    @Test
+    fun readBody_readerPoolIsBoundedAndRejectsOverflowFast() = runBlocking {
+        val started = AtomicInteger(0)
+        val release = CountDownLatch(1)
+        val threadNames = ConcurrentHashMap.newKeySet<String>()
+        fun blockingConnection(): HttpURLConnection =
+            object : HttpURLConnection(URL("https://ornek.tailnet.ts.net:8445/v1/forecast")) {
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override fun usingProxy(): Boolean = false
+                override fun getResponseCode(): Int = 200
+                override fun getInputStream(): InputStream = object : InputStream() {
+                    override fun read(): Int {
+                        threadNames += Thread.currentThread().name
+                        started.incrementAndGet()
+                        release.await(10, TimeUnit.SECONDS)
+                        return -1
+                    }
+                }
+            }
+        val maxThreads = HttpCancellation.IO_POOL_MAX_THREADS
+        val overflow = 4
+        val results = (1..maxThreads + overflow).map {
+            async(Dispatchers.Default) {
+                runCatching {
+                    withTimeout(10_000) { HttpCancellation.readBodyText(blockingConnection()) }
+                }
+            }
+        }
+        try {
+            withTimeout(5_000) {
+                while (started.get() < maxThreads) delay(10)
+            }
+            // Havuz dolunca fazla görevler sıraya alınmadan hızlı hata ile reddedilir.
+            withTimeout(5_000) {
+                while (results.count { it.isCompleted } < overflow) delay(10)
+            }
+            assertEquals(maxThreads, started.get())
+            assertEquals(maxThreads, threadNames.size)
+            assertTrue(threadNames.all { it.startsWith("rasit-http-io") })
+            val rejected = results.filter { it.isCompleted }.map { it.await() }
+            assertEquals(overflow, rejected.size)
+            rejected.forEach { assertTrue(it.exceptionOrNull() is IOException) }
+        } finally {
+            release.countDown()
+        }
+        val all = results.awaitAll()
+        assertEquals(maxThreads, all.count { it.isSuccess })
+        assertEquals(overflow, all.count { it.isFailure })
+        assertEquals(maxThreads, started.get())
+    }
+
+    @Test
+    fun disconnectAsync_neverBlocksCallerAndIsIndependentFromReaderPool() = runBlocking {
+        val blockDisconnect = CountDownLatch(1)
+        val disconnectStarted = CountDownLatch(HttpCancellation.DISCONNECT_POOL_MAX_THREADS)
+        fun stalledConnection(): HttpURLConnection =
+            object : HttpURLConnection(URL("https://ornek.tailnet.ts.net:8445/v1/forecast")) {
+                override fun connect() = Unit
+                override fun disconnect() {
+                    disconnectStarted.countDown()
+                    blockDisconnect.await(10, TimeUnit.SECONDS)
+                }
+
+                override fun usingProxy(): Boolean = false
+            }
+        val startedAt = System.nanoTime()
+        repeat(HttpCancellation.DISCONNECT_POOL_MAX_THREADS) {
+            HttpCancellation.disconnectAsync(stalledConnection())
+        }
+        val callMs = (System.nanoTime() - startedAt) / 1_000_000
+        assertTrue("disconnectAsync çağıran thread'i ${callMs}ms blokladı", callMs < 1_000)
+        try {
+            assertTrue(disconnectStarted.await(5, TimeUnit.SECONDS))
+            // Temizlik havuzu tıkalıyken okuyucu havuzu bağımsız çalışmaya devam eder.
+            val fastConnection = StubConnection(
+                URL("https://ornek.tailnet.ts.net:8445/v1/forecast"),
+                body = "ok".toByteArray(Charsets.UTF_8)
+            )
+            val body = withTimeout(3_000) { HttpCancellation.readBodyText(fastConnection) }
+            assertEquals("ok", body)
+        } finally {
+            blockDisconnect.countDown()
+        }
+    }
+
     private fun localClient(
         port: Int,
         nowMs: () -> Long = System::currentTimeMillis
@@ -505,5 +869,67 @@ class HttpJsonClientTest {
         override fun getResponseCode(): Int {
             throw java.net.UnknownHostException("offline")
         }
+    }
+
+    /**
+     * Gövde/başlık davranışı testten yönetilen sahte bağlantı. [disconnects] her
+     * `disconnect()` çağrısını sayar (D2 tekilleştirme testi için).
+     */
+    private class StubConnection(
+        url: URL,
+        private val code: Int = 200,
+        private val codeFailure: (() -> Nothing)? = null,
+        private val bodyFailure: (() -> Nothing)? = null,
+        private val body: ByteArray = ByteArray(0)
+    ) : HttpURLConnection(url) {
+        val disconnects = AtomicInteger(0)
+
+        override fun connect() = Unit
+
+        override fun disconnect() {
+            disconnects.incrementAndGet()
+        }
+
+        override fun usingProxy(): Boolean = false
+
+        override fun getResponseCode(): Int {
+            codeFailure?.invoke()
+            return code
+        }
+
+        override fun getInputStream(): InputStream {
+            bodyFailure?.invoke()
+            return ByteArrayInputStream(body)
+        }
+
+        override fun getErrorStream(): InputStream? = null
+
+        override fun getHeaderField(name: String?): String? = null
+    }
+
+    /**
+     * İstek metodu ve `setRequestProperty` ile verilen başlıkları kaydeden sahte bağlantı.
+     * JDK'nın restricted-header filtresi test JVM'inde kapalı olsa bile gönderilmek istenen
+     * başlıkları doğrulamayı sağlar (OPTIONS CORS preflight başlıkları).
+     */
+    private class RecordingConnection(
+        url: URL,
+        private val code: Int = 200,
+        private val body: ByteArray = ByteArray(0)
+    ) : HttpURLConnection(url) {
+        val requestHeaders = LinkedHashMap<String, String>()
+
+        override fun setRequestProperty(key: String?, value: String?) {
+            if (key != null) requestHeaders[key] = value.orEmpty()
+            super.setRequestProperty(key, value)
+        }
+
+        override fun connect() = Unit
+        override fun disconnect() = Unit
+        override fun usingProxy(): Boolean = false
+        override fun getResponseCode(): Int = code
+        override fun getInputStream(): InputStream = ByteArrayInputStream(body)
+        override fun getErrorStream(): InputStream? = null
+        override fun getHeaderField(name: String?): String? = null
     }
 }
