@@ -17,7 +17,16 @@ import org.json.JSONObject
 
 /** Önbellekteki hava durumu anlık görüntüsünün JSON kodlaması. */
 object WeatherCacheCodec {
-    private const val VERSION = 1
+    /**
+     * Güncel önbellek şeması sürümü.
+     * - v1: `minutely_15` / `past_days=1` öncesi şema (geriye uyumlu okunur).
+     * - v2: `minutely_15` yalnız `current.time`'dan ilerisi, en fazla 48 saat (192 nokta)
+     *   olarak saklanır; `daily` dün + 10 gün olabilir.
+     */
+    const val VERSION = 2
+
+    /** Kabul edilen en düşük sürüm; `v` alanı olmayan eski kayıtlar v1 sayılır. */
+    private const val MIN_SUPPORTED_VERSION = 1
 
     fun encode(cached: CachedWeather): String {
         val root = JSONObject()
@@ -33,6 +42,11 @@ object WeatherCacheCodec {
         if (raw.isNullOrBlank()) return null
         return try {
             val root = JSONObject(raw)
+            // Bilinmeyen/gelecek sürüm güvenle reddedilir; `v` yoksa geriye uyumlu olarak v1 kabul edilir.
+            if (root.has("v")) {
+                val version = root.optStrictIntOrNull("v") ?: return null
+                if (version < MIN_SUPPORTED_VERSION || version > VERSION) return null
+            }
             val forecastObj = root.optJSONObject("forecast") ?: return null
             val forecast = decodeForecast(forecastObj) ?: return null
             val air = root.optJSONObject("airQuality")?.let { decodeAirQuality(it) }
@@ -190,15 +204,17 @@ object WeatherCacheCodec {
             current = current,
             hourly = hourly,
             daily = daily,
-            minutely15 = decodeMinutely15(o)
+            minutely15 = decodeMinutely15(o, current.time)
         )
     }
 
     /**
      * `minutely_15` anahtarı yoksa/eski önbellekse `null` ("veri yok") döner; anahtar
      * varsa bozuk değerler nokta bazında temizlenir. Sıfır yağışlı geçerli noktalar korunur.
+     * Eski/şişkin önbelleklerde liste `current.time`'dan itibaren en fazla 48 saat
+     * ([Minutely15Point.MAX_STORED_POINTS] nokta) ile kırpılır; yeni kayıtlar zaten kırpılmıştır.
      */
-    private fun decodeMinutely15(o: JSONObject): List<Minutely15Point>? {
+    private fun decodeMinutely15(o: JSONObject, currentTime: String): List<Minutely15Point>? {
         if (!o.has("minutely_15") || o.isNull("minutely_15")) return null
         val array = o.optJSONArray("minutely_15") ?: return null
         val result = ArrayList<Minutely15Point>(array.length())
@@ -213,7 +229,7 @@ object WeatherCacheCodec {
             ).sanitized() ?: continue
             result.add(point)
         }
-        return result
+        return Minutely15Point.trimFrom(result, currentTime)
     }
 
     private fun encodeAirQuality(a: AirQuality): JSONObject = JSONObject().apply {

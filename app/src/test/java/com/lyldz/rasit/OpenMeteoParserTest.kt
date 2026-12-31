@@ -1,6 +1,7 @@
 package com.lyldz.rasit
 
 import com.lyldz.rasit.data.model.ForecastModel
+import com.lyldz.rasit.data.model.SavedCity
 import com.lyldz.rasit.data.model.ServerPreset
 import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.model.WeatherError
@@ -9,6 +10,8 @@ import com.lyldz.rasit.data.weather.ForecastSelector
 import com.lyldz.rasit.data.weather.OpenMeteoParser
 import com.lyldz.rasit.data.weather.OpenMeteoWeatherDataSource
 import com.lyldz.rasit.data.weather.RainViewerParser
+import com.lyldz.rasit.util.PressureDirection
+import com.lyldz.rasit.util.WeatherInsights
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -16,6 +19,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 
 class OpenMeteoParserTest {
 
@@ -633,13 +638,16 @@ class OpenMeteoParserTest {
         assertTrue(forecastUrl.contains("daily=weather_code"))
         assertTrue(forecastUrl.contains("minutely_15=precipitation,precipitation_probability,weather_code"))
         assertTrue(forecastUrl.contains("forecast_days=10"))
-        assertTrue(forecastUrl.contains("past_hours=3"))
+        assertTrue(forecastUrl.contains("past_days=1"))
+        assertFalse("past_hours kendi sunucuda 217 günlük eksen üretiyordu (P0)", forecastUrl.contains("past_hours"))
+        assertEquals(1, OpenMeteoWeatherDataSource.PAST_DAYS)
         assertTrue(OpenMeteoWeatherDataSource.HOURLY_FIELDS.contains("pressure_msl"))
         assertTrue(OpenMeteoWeatherDataSource.HOURLY_FIELDS.contains("apparent_temperature"))
         val noMinutelyUrl = defaultSource.buildForecastUrl(41.0082, 28.9784, includeMinutely15 = false)
         assertFalse(noMinutelyUrl.contains("minutely_15"))
         assertFalse(noMinutelyUrl.contains("minutely15"))
-        assertTrue(noMinutelyUrl.contains("past_hours=3"))
+        assertTrue(noMinutelyUrl.contains("past_days=1"))
+        assertFalse(noMinutelyUrl.contains("past_hours"))
         assertTrue(noMinutelyUrl.contains("pressure_msl"))
         val airUrl = defaultSource.buildAirQualityUrl(41.0082, 28.9784)
         assertTrue(airUrl.startsWith("https://air-quality-api.open-meteo.com/v1/air-quality?"))
@@ -738,5 +746,226 @@ class OpenMeteoParserTest {
         val safeFrames = RainViewerParser.parse(paths)
         assertEquals(listOf("/v2/radar/good", "/v2/radar/also_good"), safeFrames.map { it.path })
         assertTrue(safeFrames.all { it.host == "https://tilecache.rainviewer.com" })
+    }
+
+    @Test
+    fun parseForecast_pastDaysOne_parsesElevenDaysAndTrimsMinutelyTo48Hours() {
+        val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm")
+        // past_days=1 ile hourly 264 saat (dün 00:00 → +10. gün 23:00), daily 11 gün (dün + 10).
+        val hourStart = LocalDateTime.of(2026, 12, 28, 0, 0)
+        val hourTimes = (0 until 264).map { hourStart.plusHours(it.toLong()).format(fmt) }
+        val temps = (0 until 264).map { 5.0 + (it % 10) * 0.1 }
+        val pressures = (0 until 264).map { 1000.0 + it * 0.5 }
+        val dayStart = java.time.LocalDate.of(2026, 12, 28)
+        val dates = (0 until 11).map { dayStart.plusDays(it.toLong()).toString() }
+        // minutely_15: dün 00:00'dan itibaren 430 nokta (96 dün + 34 bugün geçmiş + 300 gelecek).
+        val minuteStart = LocalDateTime.of(2026, 12, 28, 0, 0)
+        val minuteTimes = (0 until 430).map { minuteStart.plusMinutes(it * 15L).format(fmt) }
+        val json = """
+            {
+              "timezone": "Europe/Istanbul",
+              "utc_offset_seconds": 10800,
+              "current": {"time": "2026-12-29T08:30", "temperature_2m": 7.0, "weather_code": 61},
+              "hourly": {
+                "time": [${hourTimes.joinToString(",") { "\"$it\"" }}],
+                "temperature_2m": [${temps.joinToString(",")}],
+                "pressure_msl": [${pressures.joinToString(",")}],
+                "weather_code": [${List(264) { "61" }.joinToString(",")}]
+              },
+              "daily": {
+                "time": [${dates.joinToString(",") { "\"$it\"" }}],
+                "temperature_2m_max": [${List(11) { "10.0" }.joinToString(",")}],
+                "temperature_2m_min": [${List(11) { "5.0" }.joinToString(",")}],
+                "weather_code": [${List(11) { "61" }.joinToString(",")}]
+              },
+              "minutely_15": {
+                "time": [${minuteTimes.joinToString(",") { "\"$it\"" }}],
+                "precipitation": [${List(430) { "0.2" }.joinToString(",")}],
+                "precipitation_probability": [${List(430) { "60" }.joinToString(",")}],
+                "weather_code": [${List(430) { "61" }.joinToString(",")}]
+              }
+            }
+        """.trimIndent()
+        val forecast = OpenMeteoParser.parseForecast(json, 10L)
+
+        // daily 11 gün: dün + 10; bugün ve sonrası 10 gün; dün ayrı yardımcıyla.
+        assertEquals(11, forecast.daily.size)
+        assertEquals("2026-12-28", forecast.daily.first().date)
+        assertEquals("2027-01-07", forecast.daily.last().date)
+        assertEquals("2026-12-29", ForecastSelector.today(forecast)?.date)
+        assertEquals("2026-12-28", ForecastSelector.yesterday(forecast)?.date)
+        val upcoming = ForecastSelector.upcomingDays(forecast)
+        assertEquals(10, upcoming.size)
+        assertEquals("2026-12-29", upcoming.first().date)
+        assertEquals("2027-01-07", upcoming.last().date)
+        assertTrue(upcoming.none { it.date < "2026-12-29" })
+
+        // hourly 264 saat; mevcut saatten itibaren 24 saat gelecek saatlerden seçilir.
+        assertEquals(264, forecast.hourly.size)
+        assertEquals("2026-12-28T00:00", forecast.hourly.first().time)
+        assertEquals("2027-01-07T23:00", forecast.hourly.last().time)
+        val next24 = ForecastSelector.next24Hours(forecast)
+        assertEquals(24, next24.size)
+        assertEquals("2026-12-29T08:00", next24.first().time)
+        assertEquals("2026-12-30T07:00", next24.last().time)
+
+        // minutely_15: geçmiş noktalar atılır, en fazla ilk 48 saat (192 nokta) saklanır.
+        val minutely = requireNotNull(forecast.minutely15)
+        assertEquals(192, minutely.size)
+        assertEquals("2026-12-29T08:30", minutely.first().time)
+        assertEquals("2026-12-31T08:15", minutely.last().time)
+        assertTrue(minutely.all { it.time >= "2026-12-29T08:30" })
+        assertTrue(minutely.all { it.precipitationProbability == 60 })
+
+        // 3 saatlik basınç eğilimi: günün ilk saatlerinde (01:30) 3 saat öncesi düne düşer;
+        // past_days=1 ile dünün saatleri mevcut olduğundan eğilim hesaplanabilir.
+        val morningTrend = WeatherInsights.pressureTrend(forecast.hourly, forecast.current.time)
+        assertNotNull(morningTrend)
+        assertEquals(1.5, morningTrend!!.deltaHpa, 0.001)
+        assertEquals(PressureDirection.RISING, morningTrend.direction)
+        val earlyForecast = forecast.copy(current = forecast.current.copy(time = "2026-12-29T01:30"))
+        val earlyTrend = WeatherInsights.pressureTrend(earlyForecast.hourly, earlyForecast.current.time)
+        assertNotNull(earlyTrend)
+        assertEquals(1.5, earlyTrend!!.deltaHpa, 0.001)
+        assertEquals(PressureDirection.RISING, earlyTrend.direction)
+    }
+
+    @Test
+    fun forecastSelector_upcomingDaysAndYesterdayHandleLegacyCacheAndBlankCurrentTime() {
+        val forecast = OpenMeteoParser.parseForecast(forecastJson, 0L)
+        // forecastJson günlükleri yalnız bugün + yarın: dün yok → null (eski önbellek).
+        assertNull(ForecastSelector.yesterday(forecast))
+        assertEquals(listOf("2026-12-29", "2026-12-30"), ForecastSelector.upcomingDays(forecast).map { it.date })
+        assertEquals(1, ForecastSelector.upcomingDays(forecast, limit = 1).size)
+        assertTrue(ForecastSelector.upcomingDays(forecast, limit = 0).isEmpty())
+
+        val blankCurrent = forecast.copy(current = forecast.current.copy(time = ""))
+        assertEquals(2, ForecastSelector.upcomingDays(blankCurrent).size)
+        assertNull(ForecastSelector.yesterday(blankCurrent))
+    }
+
+    @Test
+    fun parseCitySummaries_mapsArrayByIndexAndSanitizesInvalidFields() {
+        val json = """
+            [
+              {"current":{"time":"2026-12-29T08:30","temperature_2m":7.4,"weather_code":61,"is_day":1},
+               "daily":{"time":["2026-12-29"],"temperature_2m_max":[10.2],
+                        "temperature_2m_min":[5.1],"precipitation_probability_max":[70]}},
+              {"current":{"temperature_2m":"8.0","weather_code":999,"is_day":0},
+               "daily":{"temperature_2m_max":[1e999],"temperature_2m_min":[1e999],
+                        "precipitation_probability_max":[150]}},
+              {"daily":{"temperature_2m_max":[12.0],"temperature_2m_min":[4.0]}},
+              "gecersiz"
+            ]
+        """.trimIndent()
+        val result = OpenMeteoParser.parseCitySummaries(json, fetchedAt = 1234L, expectedCount = 5)
+        assertEquals(5, result.size)
+        val first = requireNotNull(result[0])
+        assertEquals(7.4, first.temperatureC!!, 0.001)
+        assertEquals(61, first.weatherCode)
+        assertTrue(first.isDay)
+        assertEquals(10.2, first.tempMaxC!!, 0.001)
+        assertEquals(5.1, first.tempMinC!!, 0.001)
+        assertEquals(70, first.precipitationProbabilityMax)
+        assertEquals(1234L, first.fetchedAt)
+
+        // Geçersiz alanlar null'a indirgenir; öğe yine sırayla döner.
+        val second = requireNotNull(result[1])
+        assertNull(second.temperatureC)
+        assertNull(second.weatherCode)
+        assertFalse(second.isDay)
+        assertNull(second.tempMaxC)
+        assertNull(second.tempMinC)
+        assertNull(second.precipitationProbabilityMax)
+        assertEquals(1234L, second.fetchedAt)
+
+        // current yoksa sıcaklık/kod null, isDay varsayılan true; daily alanları korunur.
+        val third = requireNotNull(result[2])
+        assertNull(third.temperatureC)
+        assertNull(third.weatherCode)
+        assertTrue(third.isDay)
+        assertEquals(12.0, third.tempMaxC!!, 0.001)
+        assertEquals(4.0, third.tempMinC!!, 0.001)
+
+        // Nesne olmayan öğe ve eksik öğe → null.
+        assertNull(result[3])
+        assertNull(result[4])
+
+        // Dizi istenenden kısa: eksik öğeler null.
+        assertEquals(listOf<Any?>(null, null), OpenMeteoParser.parseCitySummaries("[]", 1L, 2))
+        // expectedCount 0 → boş.
+        assertTrue(OpenMeteoParser.parseCitySummaries("[]", 1L, 0).isEmpty())
+    }
+
+    @Test
+    fun parseCitySummaries_acceptsSingleObjectForSingleCityAndMapsErrors() {
+        val single = """
+            {"current":{"temperature_2m":6.5,"weather_code":3,"is_day":0},
+             "daily":{"temperature_2m_max":[9.0],"temperature_2m_min":[2.0],
+                      "precipitation_probability_max":[40]}}
+        """.trimIndent()
+        val one = OpenMeteoParser.parseCitySummaries(single, 50L, 1).single()
+        assertNotNull(one)
+        assertEquals(6.5, one!!.temperatureC!!, 0.001)
+        assertEquals(3, one.weatherCode)
+        assertFalse(one.isDay)
+        assertEquals(9.0, one.tempMaxC!!, 0.001)
+        assertEquals(2.0, one.tempMinC!!, 0.001)
+        assertEquals(40, one.precipitationProbabilityMax)
+        assertEquals(50L, one.fetchedAt)
+
+        // Birden fazla şehir beklenirken tekil nesne sıra eşlemesi için güvenli değil → Parse.
+        try {
+            OpenMeteoParser.parseCitySummaries(single, 50L, 2)
+            fail("Tekil nesne çoklu şehir için Parse vermeliydi")
+        } catch (e: WeatherException) {
+            assertEquals(WeatherError.Parse, e.error)
+        }
+
+        // error:true → Server(400) (hem kök nesne hem dizi öğesi).
+        for (body in listOf("""{"error":true,"reason":"bad"}""", """[{"error":true}]""")) {
+            try {
+                OpenMeteoParser.parseCitySummaries(body, 50L, 1)
+                fail("error:true Server(400) vermeliydi: $body")
+            } catch (e: WeatherException) {
+                val error = e.error as? WeatherError.Server
+                assertNotNull(error)
+                assertEquals(400, error!!.code)
+            }
+        }
+
+        // Bozuk JSON / beklenmeyen kök → Parse.
+        for (bad in listOf("bozuk", "5", "null", "{")) {
+            try {
+                OpenMeteoParser.parseCitySummaries(bad, 50L, 1)
+                fail("Bozuk JSON Parse vermeliydi: $bad")
+            } catch (e: WeatherException) {
+                assertEquals(WeatherError.Parse, e.error)
+            }
+        }
+    }
+
+    @Test
+    fun dataSource_buildsCitySummariesUrlWithCommaSeparatedCoordinates() {
+        val source = OpenMeteoWeatherDataSource(Settings())
+        assertEquals("", source.buildCitySummariesUrl(emptyList()))
+        val cities = listOf(
+            SavedCity("a", "A", "R", latitude = 41.00824, longitude = 28.9784),
+            SavedCity("b", "B", "R", latitude = 39.9334, longitude = -0.1278)
+        )
+        val url = source.buildCitySummariesUrl(cities)
+        assertTrue(url.startsWith("https://api.open-meteo.com/v1/forecast?"))
+        assertTrue(url.contains("latitude=41.0082,39.9334"))
+        assertTrue(url.contains("longitude=28.9784,-0.1278"))
+        assertTrue(url.contains("current=temperature_2m,weather_code,is_day"))
+        assertTrue(url.contains("daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max"))
+        assertTrue(url.contains("timezone=auto"))
+        assertTrue(url.contains("forecast_days=1"))
+        assertTrue(url.contains("wind_speed_unit=kmh"))
+        // Özet isteği ağır geçmiş/minutely parametreleri taşımaz.
+        assertFalse(url.contains("past_days"))
+        assertFalse(url.contains("past_hours"))
+        assertFalse(url.contains("minutely_15"))
+        assertFalse(url.contains("hourly="))
     }
 }

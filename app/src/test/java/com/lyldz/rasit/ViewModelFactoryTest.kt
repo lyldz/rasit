@@ -9,6 +9,7 @@ import com.lyldz.rasit.ui.HomeViewModel
 import com.lyldz.rasit.ui.HomeViewModelFactory
 import com.lyldz.rasit.ui.RadarViewModel
 import com.lyldz.rasit.ui.RadarViewModelFactory
+import com.lyldz.rasit.ui.ServerTestUiState
 import com.lyldz.rasit.ui.SettingsViewModel
 import com.lyldz.rasit.ui.SettingsViewModelFactory
 import com.lyldz.rasit.ui.UpdateUiState
@@ -37,6 +38,8 @@ class ViewModelFactoryTest {
             assertTrue(cities.cities.value.isEmpty())
             assertEquals(UpdateUiState.Idle, settings.updateState.value)
             assertNull(settings.installRequest.value)
+            assertTrue(settings.settingsLoaded.value)
+            assertEquals(ServerTestUiState.Idle, settings.serverTestState.value)
         } finally {
             home.viewModelScope.cancel()
             radar.viewModelScope.cancel()

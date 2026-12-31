@@ -24,12 +24,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -45,7 +44,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lyldz.rasit.ui.components.Hairline
@@ -53,6 +55,7 @@ import com.lyldz.rasit.ui.components.LineIcon
 import com.lyldz.rasit.ui.components.LineIconKind
 import com.lyldz.rasit.ui.screens.CitiesScreen
 import com.lyldz.rasit.ui.screens.HomeScreen
+import com.lyldz.rasit.ui.screens.OnboardingScreen
 import com.lyldz.rasit.ui.screens.RadarScreen
 import com.lyldz.rasit.ui.screens.SettingsScreen
 import com.lyldz.rasit.ui.theme.LocalRasitPalette
@@ -74,9 +77,15 @@ fun RasitApp(
     settingsViewModel: SettingsViewModel
 ) {
     val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
+    val settingsLoaded by settingsViewModel.settingsLoaded.collectAsStateWithLifecycle()
     val homeMessage by homeViewModel.message.collectAsStateWithLifecycle()
     val citiesMessage by citiesViewModel.message.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    // "Tanıtımı yeniden gör" (Ayarlar) için; ilk açılış `settings.onboardingCompleted` ile yönetilir.
+    var showOnboarding by rememberSaveable { mutableStateOf(false) }
+    // Sekme durumu AppScaffold'un üstünde tutulur: onboarding "Tanıtımı yeniden gör" ile
+    // açıldığında AppScaffold kompozisyondan çıkar; kapanınca kullanıcı aynı sekmeye döner.
+    var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     LaunchedEffect(homeMessage) {
         val current = homeMessage
         if (current != null) {
@@ -92,13 +101,32 @@ fun RasitApp(
         }
     }
     RasitTheme(themeMode = settings.theme) {
-        AppScaffold(
-            homeViewModel = homeViewModel,
-            radarViewModel = radarViewModel,
-            citiesViewModel = citiesViewModel,
-            settingsViewModel = settingsViewModel,
-            snackbarHostState = snackbarHostState
-        )
+        val palette = LocalRasitPalette.current
+        val onboardingNeeded = !settings.onboardingCompleted || showOnboarding
+        when {
+            // DataStore'dan ilk gerçek ayarlar gelene kadar nötr tema zemini: her açılışta
+            // bir an onboarding görünmesini (flicker) engeller; `Settings()` varsayılanı
+            // `onboardingCompleted = false` olduğu için bu bekleme şart.
+            !settingsLoaded -> Box(modifier = Modifier.fillMaxSize().background(palette.background))
+            onboardingNeeded -> OnboardingScreen(
+                onFinish = {
+                    showOnboarding = false
+                    settingsViewModel.updateSettings { it.copy(onboardingCompleted = true) }
+                    homeViewModel.refreshIfStale()
+                },
+                onUseLocation = { homeViewModel.useCurrentLocation() }
+            )
+            else -> AppScaffold(
+                homeViewModel = homeViewModel,
+                radarViewModel = radarViewModel,
+                citiesViewModel = citiesViewModel,
+                settingsViewModel = settingsViewModel,
+                snackbarHostState = snackbarHostState,
+                tab = tab,
+                onSelectTab = { tab = it },
+                onReopenOnboarding = { showOnboarding = true }
+            )
+        }
     }
 }
 
@@ -108,13 +136,15 @@ private fun AppScaffold(
     radarViewModel: RadarViewModel,
     citiesViewModel: CitiesViewModel,
     settingsViewModel: SettingsViewModel,
-    snackbarHostState: SnackbarHostState
+    snackbarHostState: SnackbarHostState,
+    tab: Tab,
+    onSelectTab: (Tab) -> Unit,
+    onReopenOnboarding: () -> Unit
 ) {
     val palette = LocalRasitPalette.current
     val reduced = LocalReducedMotion.current
-    var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     BackHandler(enabled = tab != Tab.HOME) {
-        tab = Tab.HOME
+        onSelectTab(Tab.HOME)
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(palette.background)) {
@@ -132,13 +162,13 @@ private fun AppScaffold(
             },
             bottomBar = {
                 if (!expanded) {
-                    RasitBottomBar(selected = tab, onSelect = { tab = it })
+                    RasitBottomBar(selected = tab, onSelect = onSelectTab)
                 }
             }
         ) { innerPadding ->
             Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                 if (expanded) {
-                    RasitRail(selected = tab, onSelect = { tab = it })
+                    RasitRail(selected = tab, onSelect = onSelectTab)
                     Box(
                         modifier = Modifier
                             .width(1.dp)
@@ -165,20 +195,22 @@ private fun AppScaffold(
                             Tab.HOME -> HomeRoute(
                                 homeViewModel = homeViewModel,
                                 citiesViewModel = citiesViewModel,
-                                onOpenCities = { tab = Tab.CITIES },
-                                onOpenSettings = { tab = Tab.SETTINGS },
+                                onOpenCities = { onSelectTab(Tab.CITIES) },
+                                onOpenSettings = { onSelectTab(Tab.SETTINGS) },
+                                onOpenRadar = { onSelectTab(Tab.RADAR) },
                                 wideContent = wideHome
                             )
                             Tab.RADAR -> RadarRoute(radarViewModel, homeViewModel)
                             Tab.CITIES -> CitiesRoute(
                                 citiesViewModel = citiesViewModel,
                                 homeViewModel = homeViewModel,
-                                onCitySelected = { tab = Tab.HOME },
-                                onOpenSettings = { tab = Tab.SETTINGS }
+                                onCitySelected = { onSelectTab(Tab.HOME) },
+                                onOpenSettings = { onSelectTab(Tab.SETTINGS) }
                             )
                             Tab.SETTINGS -> SettingsRoute(
                                 settingsViewModel = settingsViewModel,
-                                onLiveRefresh = homeViewModel::syncLiveNotification
+                                onLiveRefresh = homeViewModel::syncLiveNotification,
+                                onReopenOnboarding = onReopenOnboarding
                             )
                         }
                     }
@@ -195,6 +227,7 @@ private fun HomeRoute(
     citiesViewModel: CitiesViewModel,
     onOpenCities: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenRadar: () -> Unit,
     wideContent: Boolean
 ) {
     val home by homeViewModel.home.collectAsStateWithLifecycle()
@@ -202,6 +235,7 @@ private fun HomeRoute(
     val cities by homeViewModel.cities.collectAsStateWithLifecycle()
     val selectedId by homeViewModel.selectedCityId.collectAsStateWithLifecycle()
     val initialized by homeViewModel.initialized.collectAsStateWithLifecycle()
+    val cityCaches by homeViewModel.cityCaches.collectAsStateWithLifecycle()
     HomeScreen(
         state = home,
         settings = settings,
@@ -212,7 +246,9 @@ private fun HomeRoute(
         onOpenCities = onOpenCities,
         onOpenSettings = onOpenSettings,
         initialized = initialized,
-        wideContent = wideContent
+        wideContent = wideContent,
+        cityCaches = cityCaches,
+        onOpenRadar = onOpenRadar
     )
 }
 
@@ -255,6 +291,10 @@ private fun CitiesRoute(
     val search by citiesViewModel.search.collectAsStateWithLifecycle()
     val locationBusy by homeViewModel.locationBusy.collectAsStateWithLifecycle()
     val geoEnabled by citiesViewModel.geoEnabled.collectAsStateWithLifecycle()
+    val homeSettings by homeViewModel.settings.collectAsStateWithLifecycle()
+    val summaries by citiesViewModel.summaries.collectAsStateWithLifecycle()
+    val summariesLoading by citiesViewModel.summariesLoading.collectAsStateWithLifecycle()
+    val summariesError by citiesViewModel.summariesError.collectAsStateWithLifecycle()
     CitiesScreen(
         cities = cities,
         selectedCityId = selectedId,
@@ -271,7 +311,12 @@ private fun CitiesRoute(
         onMoveCity = { city, delta -> citiesViewModel.moveCity(city.id, delta) },
         onUseLocation = homeViewModel::useCurrentLocation,
         onLocationDenied = homeViewModel::onLocationPermissionDenied,
-        onOpenSettings = onOpenSettings
+        onOpenSettings = onOpenSettings,
+        summaries = summaries,
+        summariesLoading = summariesLoading,
+        summariesError = summariesError,
+        onRefreshSummaries = citiesViewModel::refreshSummaries,
+        tempUnit = homeSettings.tempUnit
     )
 }
 
@@ -279,11 +324,13 @@ private fun CitiesRoute(
 @Composable
 private fun SettingsRoute(
     settingsViewModel: SettingsViewModel,
-    onLiveRefresh: () -> Unit
+    onLiveRefresh: () -> Unit,
+    onReopenOnboarding: () -> Unit
 ) {
     val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
     val updateState by settingsViewModel.updateState.collectAsStateWithLifecycle()
     val updateResumeTick by settingsViewModel.updateResumeTick.collectAsStateWithLifecycle()
+    val serverTestState by settingsViewModel.serverTestState.collectAsStateWithLifecycle()
     SettingsScreen(
         settings = settings,
         onUpdate = settingsViewModel::updateSettings,
@@ -293,104 +340,171 @@ private fun SettingsRoute(
         onCheckUpdates = settingsViewModel::checkForUpdates,
         onDownloadUpdate = settingsViewModel::startUpdateDownload,
         onCancelUpdateDownload = settingsViewModel::cancelUpdateDownload,
-        onInstallReady = settingsViewModel::installReadyUpdate
+        onInstallReady = settingsViewModel::installReadyUpdate,
+        serverTestState = serverTestState,
+        onTestServer = settingsViewModel::testServer,
+        onResetServerTest = settingsViewModel::resetServerTest,
+        onReopenOnboarding = onReopenOnboarding
     )
 }
 
+/**
+ * Alt gezinme çubuğu. Seçili öğe: `surface` kapsül içinde ikon + altında 3 dp `accent`
+ * gösterge çubuğu + `accent` etiket; seçili olmayanlar `muted`. Kapsül `surface` (#E6E4DC)
+ * arka planla düşük kontrast olduğundan seçimi asıl accent çubuk ve renk taşır.
+ * Etiketler 2 satıra kadar sarar; %200 fontta taşma/kesilme olmaz, 48 dp hedef korunur.
+ */
 @Composable
-private fun RasitBottomBar(selected: Tab, onSelect: (Tab) -> Unit) {
+internal fun RasitBottomBar(selected: Tab, onSelect: (Tab) -> Unit) {
     val palette = LocalRasitPalette.current
-    Column(modifier = Modifier.fillMaxWidth().background(palette.background)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.background)
+            .navigationBarsPadding()
+    ) {
         Hairline()
-        NavigationBar(
-            containerColor = palette.background,
-            tonalElevation = 0.dp
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Tab.values().forEach { item ->
                 val isSelected = item == selected
-                NavigationBarItem(
-                    selected = isSelected,
-                    onClick = { onSelect(item) },
-                    icon = {
-                        LineIcon(
-                            kind = item.icon,
-                            modifier = Modifier.size(22.dp),
-                            tint = if (isSelected) palette.accent else palette.muted
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 56.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .selectable(
+                            selected = isSelected,
+                            onClick = { onSelect(item) },
+                            role = Role.Tab
                         )
-                    },
-                    label = {
-                        Text(
-                            text = item.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isSelected) palette.accent else palette.muted,
-                            maxLines = 1
-                        )
-                    },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = palette.accent,
-                        selectedTextColor = palette.accent,
-                        unselectedIconColor = palette.muted,
-                        unselectedTextColor = palette.muted,
-                        indicatorColor = palette.surface
+                        .padding(horizontal = 2.dp, vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    NavItemIconCapsule(
+                        icon = item.icon,
+                        selected = isSelected,
+                        tint = if (isSelected) palette.accent else palette.muted
                     )
-                )
+                    Spacer(Modifier.height(3.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(18.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(1.5.dp))
+                            .background(if (isSelected) palette.accent else Color.Transparent)
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = item.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isSelected) palette.accent else palette.muted,
+                        maxLines = 2,
+                        textAlign = TextAlign.Center,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
 }
 
+/**
+ * Geniş ekran rayı: alt çubukla aynı seçim dili (surface kapsül + 3 dp accent çubuk).
+ * %200 font ve kısa ekranlarda taşmamak için dikey kaydırılabilir.
+ */
 @Composable
-private fun RasitRail(selected: Tab, onSelect: (Tab) -> Unit) {
+internal fun RasitRail(selected: Tab, onSelect: (Tab) -> Unit) {
     val palette = LocalRasitPalette.current
+    // %150+ fontta rayı biraz genişlet: "Şehirler"/"Ayarlar" tek kelime olduğu için
+    // 88 dp içinde kelime ortasından kırılıyordu; 112 dp'de tek satıra sığar.
+    val fontScale = LocalDensity.current.fontScale
+    val railWidth = if (fontScale >= 1.5f) 112.dp else 88.dp
     Column(
         modifier = Modifier
             .fillMaxHeight()
-            .width(88.dp)
+            .width(railWidth)
             .background(palette.background)
             .statusBarsPadding()
             .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
             .padding(vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
             text = "Rasıt",
             style = MaterialTheme.typography.titleMedium,
-            color = palette.text
+            color = palette.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(20.dp))
         Tab.values().forEach { item ->
             val isSelected = item == selected
-            val shape = RoundedCornerShape(12.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp)
-                    .padding(vertical = 4.dp)
-                    .heightIn(min = 64.dp)
-                    .clip(shape)
-                    .background(if (isSelected) palette.surface else Color.Transparent)
+                    .padding(horizontal = 8.dp)
+                    .padding(vertical = 3.dp)
+                    .heightIn(min = 56.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .selectable(
                         selected = isSelected,
                         onClick = { onSelect(item) },
                         role = Role.Tab
                     )
-                    .padding(vertical = 10.dp),
+                    .padding(vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                LineIcon(
-                    kind = item.icon,
-                    modifier = Modifier.size(22.dp),
+                NavItemIconCapsule(
+                    icon = item.icon,
+                    selected = isSelected,
                     tint = if (isSelected) palette.accent else palette.muted
+                )
+                Spacer(Modifier.height(3.dp))
+                Box(
+                    modifier = Modifier
+                        .width(18.dp)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(1.5.dp))
+                        .background(if (isSelected) palette.accent else Color.Transparent)
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = item.label,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (isSelected) palette.accent else palette.muted,
-                    maxLines = 1
+                    maxLines = 2,
+                    textAlign = TextAlign.Center,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
+    }
+}
+
+/** Seçili gezinme öğesinin `surface` kapsülü içindeki ikonu. */
+@Composable
+private fun NavItemIconCapsule(icon: LineIconKind, selected: Boolean, tint: Color) {
+    val palette = LocalRasitPalette.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) palette.surface else Color.Transparent)
+            .padding(horizontal = 14.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        LineIcon(
+            kind = icon,
+            modifier = Modifier.size(22.dp),
+            tint = tint
+        )
     }
 }

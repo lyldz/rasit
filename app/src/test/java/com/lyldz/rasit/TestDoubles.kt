@@ -25,6 +25,7 @@ import com.lyldz.rasit.data.model.RadarFrame
 import com.lyldz.rasit.data.model.RadarTileSource
 import com.lyldz.rasit.data.model.SavedCity
 import com.lyldz.rasit.data.model.Settings
+import com.lyldz.rasit.data.repository.CitySummaryOutcome
 import com.lyldz.rasit.data.repository.RefreshOutcome
 import com.lyldz.rasit.data.repository.WeatherRepository
 import com.lyldz.rasit.di.AppContainer
@@ -242,6 +243,11 @@ class FakeWeatherRepository(
 
     val calls = CopyOnWriteArrayList<RefreshCall>()
     val loadCachedCalls = CopyOnWriteArrayList<String>()
+    val citySummaryCalls = CopyOnWriteArrayList<List<SavedCity>>()
+
+    /** Şehir özetleri batch'i için varsayılan yanıt: boş harita, hata yok. */
+    var citySummariesResponder: suspend (List<SavedCity>, Settings) -> CitySummaryOutcome =
+        { _, _ -> CitySummaryOutcome(emptyMap(), null) }
 
     /**
      * null ise her çağrı [calls] içindeki [RefreshCall.outcome] tamamlanana kadar bekler.
@@ -276,6 +282,14 @@ class FakeWeatherRepository(
             call.cancelled = true
             throw e
         }
+    }
+
+    override suspend fun citySummaries(
+        cities: List<SavedCity>,
+        settings: Settings
+    ): CitySummaryOutcome {
+        citySummaryCalls += cities.toList()
+        return citySummariesResponder(cities, settings)
     }
 }
 
@@ -460,7 +474,8 @@ fun TestContainer.citiesViewModel(): CitiesViewModel = CitiesViewModel(
     weatherCacheStore = cacheStore,
     settingsRepository = settings,
     cityCatalog = catalog,
-    geocodingDataSourceFactory = { geocodingFactory(it) }
+    geocodingDataSourceFactory = { geocodingFactory(it) },
+    weatherRepository = weather
 )
 
 fun TestContainer.settingsViewModel(): SettingsViewModel = SettingsViewModel(

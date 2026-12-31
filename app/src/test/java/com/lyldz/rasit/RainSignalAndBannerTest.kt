@@ -123,19 +123,28 @@ class RainSignalAndBannerTest {
         hour(iso(180))
     )
 
-    private fun airQuality(aqi: Int, time: String = iso(0)) = AirQuality(
+    private fun airQuality(
+        aqi: Int,
+        time: String = iso(0),
+        alder: Double? = null,
+        birch: Double? = null,
+        grass: Double? = null,
+        mugwort: Double? = null,
+        olive: Double? = null,
+        ragweed: Double? = null
+    ) = AirQuality(
         time = time,
         europeanAqi = aqi,
         pm25 = 10.0,
         pm10 = 20.0,
         ozone = 30.0,
         nitrogenDioxide = 10.0,
-        alderPollen = null,
-        birchPollen = null,
-        grassPollen = null,
-        mugwortPollen = null,
-        olivePollen = null,
-        ragweedPollen = null
+        alderPollen = alder,
+        birchPollen = birch,
+        grassPollen = grass,
+        mugwortPollen = mugwort,
+        olivePollen = olive,
+        ragweedPollen = ragweed
     )
 
     private val settings = Settings(rainThresholdPercent = 50)
@@ -646,5 +655,163 @@ class RainSignalAndBannerTest {
         assertTrue(result.alerts.any { it.kind == com.lyldz.rasit.alerts.AlertKind.SEVERE })
         assertNotNull(result.banner)
         assertEquals(WeatherBannerKind.STORM, result.banner!!.kind)
+    }
+
+    // ------------------------------------------------------------------ Polen şeridi (#11 ek kriter)
+
+    @Test
+    fun bannerDecision_pollenHighTriggersWhenAqiNormalAndLowPollenDoesNot() {
+        // AQI normal (20) ama çimen/huş belirgin eşiğin üstünde → POLLEN şeridi.
+        val high = WeatherAlertEvaluator.bannerDecision(
+            forecast = forecast(),
+            airQuality = airQuality(20, grass = 35.0, birch = 24.0),
+            settings = settings,
+            now = now,
+            cityName = "İstanbul"
+        )
+        assertNotNull(high)
+        high!!
+        assertEquals(WeatherBannerKind.POLLEN, high.kind)
+        assertEquals(WeatherBannerIcon.AIR_QUALITY, high.icon)
+        assertEquals(BannerLevel.MODERATE, high.level)
+        assertEquals(15, high.primary.priority)
+        assertEquals(BannerDestination.AIR_QUALITY, high.destination)
+        assertEquals("Polen yüksek", high.text)
+        assertTrue(high.accessibilityText.contains("Polen seviyesi yüksek"))
+        assertTrue(high.accessibilityText.contains("Çimen 35"))
+        assertTrue(high.accessibilityText.contains("Huş 24"))
+        assertTrue(high.accessibilityText.contains("tane/m³"))
+        assertTrue(high.accessibilityText.contains("Hassas bireyler dışarıda dikkatli olsun"))
+        assertEquals(iso(0), high.startTime)
+
+        // Sinyal katmanı da poleni taşır.
+        val signals = WeatherAlertEvaluator.collectSignals(
+            forecast = forecast(),
+            airQuality = airQuality(20, grass = 35.0),
+            settings = settings,
+            now = now,
+            cityName = "İstanbul"
+        )
+        assertNotNull(signals.pollen)
+        val pollenSignal = signals.pollen!!
+        assertEquals(listOf("Çimen"), pollenSignal.readings.map { it.name })
+        assertFalse(pollenSignal.isStale)
+
+        // Eşik sınırları: çimen/huş/ambrosya 20'de, diğerleri 10'da tetikler.
+        val borderline = WeatherAlertEvaluator.bannerDecision(
+            forecast = forecast(),
+            airQuality = airQuality(
+                20,
+                grass = 20.0,
+                birch = 20.0,
+                ragweed = 20.0,
+                alder = 10.0,
+                olive = 10.0,
+                mugwort = 10.0
+            ),
+            settings = settings,
+            now = now,
+            cityName = "İstanbul"
+        )
+        assertNotNull(borderline)
+        assertEquals(WeatherBannerKind.POLLEN, borderline!!.kind)
+        assertTrue(borderline.accessibilityText.contains("Ambrosya 20"))
+        // Diğer türlerin eşiği 10: tek başına kızılağaç 10 tetikler, 9,9 tetiklemez.
+        val alderOnly = WeatherAlertEvaluator.bannerDecision(
+            forecast = forecast(),
+            airQuality = airQuality(20, alder = 10.0),
+            settings = settings,
+            now = now,
+            cityName = "İstanbul"
+        )
+        assertNotNull(alderOnly)
+        assertEquals(WeatherBannerKind.POLLEN, alderOnly!!.kind)
+        assertTrue(alderOnly.accessibilityText.contains("Kızılağaç 10"))
+        assertNull(
+            WeatherAlertEvaluator.bannerDecision(
+                forecast = forecast(),
+                airQuality = airQuality(20, alder = 9.9),
+                settings = settings,
+                now = now,
+                cityName = "İstanbul"
+            )
+        )
+
+        // Düşük polende şerit yok.
+        assertNull(
+            WeatherAlertEvaluator.bannerDecision(
+                forecast = forecast(),
+                airQuality = airQuality(
+                    20,
+                    grass = 19.9,
+                    birch = 19.9,
+                    ragweed = 19.9,
+                    alder = 9.9,
+                    olive = 9.9,
+                    mugwort = 9.9
+                ),
+                settings = settings,
+                now = now,
+                cityName = "İstanbul"
+            )
+        )
+        // Polen verisi yoksa veya değerler NaN/negatifse şerit yok.
+        assertNull(
+            WeatherAlertEvaluator.bannerDecision(
+                forecast = forecast(),
+                airQuality = airQuality(20),
+                settings = settings,
+                now = now,
+                cityName = "İstanbul"
+            )
+        )
+        assertNull(
+            WeatherAlertEvaluator.bannerDecision(
+                forecast = forecast(),
+                airQuality = airQuality(20, grass = Double.NaN, birch = -5.0, olive = Double.POSITIVE_INFINITY),
+                settings = settings,
+                now = now,
+                cityName = "İstanbul"
+            )
+        )
+    }
+
+    @Test
+    fun bannerDecision_badAqiOutranksPollenAndStaleAirQualityDropsBoth() {
+        val both = WeatherAlertEvaluator.bannerDecision(
+            forecast = forecast(),
+            airQuality = airQuality(85, grass = 40.0),
+            settings = settings,
+            now = now,
+            cityName = "İstanbul"
+        )
+        assertNotNull(both)
+        assertEquals(WeatherBannerKind.BAD_AQI, both!!.primary.kind)
+        assertEquals(
+            listOf(WeatherBannerKind.BAD_AQI, WeatherBannerKind.POLLEN),
+            both.ranked.map { it.kind }
+        )
+
+        // Bayat tahminde polen de AQI gibi elenir.
+        val staleForecast = forecast(fetchedAt = now - 2L * 60L * 60L * 1000L)
+        assertNull(
+            WeatherAlertEvaluator.bannerDecision(
+                forecast = staleForecast,
+                airQuality = airQuality(20, grass = 40.0),
+                settings = settings,
+                now = now,
+                cityName = "İstanbul"
+            )
+        )
+        // Taze tahmin ama 3 saatten eski hava kalitesi verisi: polen sinyali de bayat sayılır.
+        assertNull(
+            WeatherAlertEvaluator.bannerDecision(
+                forecast = forecast(),
+                airQuality = airQuality(20, time = iso(-270), grass = 40.0),
+                settings = settings,
+                now = now,
+                cityName = "İstanbul"
+            )
+        )
     }
 }

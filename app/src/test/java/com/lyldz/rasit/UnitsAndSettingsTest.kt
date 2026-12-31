@@ -15,6 +15,7 @@ import com.lyldz.rasit.util.Units
 import com.lyldz.rasit.util.WeatherCodes
 import com.lyldz.rasit.util.WeatherGlyphKind
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -210,6 +211,133 @@ class UnitsAndSettingsTest {
         assertEquals(ServerPreset.OPEN_METEO, serverPresetOrDefault("BILINMEYEN"))
         assertEquals(ServerPreset.CUSTOM, serverPresetOrDefault("CUSTOM"))
         assertEquals(ServerPreset.OPEN_METEO, serverPresetOrDefault("OPEN_METEO"))
+        // Eski "OWN" değeri bilinmeyen ön ayar olarak genel Open-Meteo'ya düşer; "Kendi Sunucu" CUSTOM'dır.
+        assertEquals("Kendi Sunucu", ServerPreset.CUSTOM.label)
+        assertEquals("Open-Meteo", ServerPreset.OPEN_METEO.label)
+    }
+
+    @Test
+    fun customServerPlaceholder_isNeutralTailnetExample() {
+        assertEquals("https://makine.tailnet.ts.net:8445", ServerDefaults.CUSTOM_SERVER_PLACEHOLDER)
+        assertTrue(ServerDefaults.CUSTOM_SERVER_PLACEHOLDER.startsWith("https://"))
+        assertTrue(ServerDefaults.CUSTOM_SERVER_PLACEHOLDER.endsWith(":8445"))
+        // Örnek adres gerçek bir dağıtımı işaret etmez; kullanıcı kendi adresini girer.
+        assertFalse(ServerDefaults.CUSTOM_SERVER_PLACEHOLDER == ServerDefaults.OPEN_METEO_FORECAST_URL)
+    }
+
+    @Test
+    fun customServerTimeoutProfile_differsFromPublicDefaults() {
+        val custom = Settings(
+            serverPreset = ServerPreset.CUSTOM,
+            customServerUrl = "https://ornek.tailnet.ts.net:8445"
+        )
+        assertEquals(10_000, custom.forecastConnectTimeoutMs())
+        assertEquals(120_000, custom.forecastReadTimeoutMs())
+
+        val public = Settings()
+        assertEquals(20_000, public.forecastConnectTimeoutMs())
+        assertEquals(30_000, public.forecastReadTimeoutMs())
+
+        // Adres henüz boş/geçersiz olsa bile CUSTOM ön ayarı uzun soğuk-başlatma profilini kullanır.
+        val customNoUrl = Settings(serverPreset = ServerPreset.CUSTOM, customServerUrl = "")
+        assertEquals(10_000, customNoUrl.forecastConnectTimeoutMs())
+        assertEquals(120_000, customNoUrl.forecastReadTimeoutMs())
+    }
+
+    @Test
+    fun geocodingEndpoints_customFirstThenPublicFallback() {
+        val public = ServerDefaults.GEOCODING_URL
+        val customBase = "https://geo.example.com"
+        val customEndpoint = "$customBase/v1/search"
+
+        // Özel adres yok → yalnız genel Open-Meteo.
+        assertEquals(listOf(public), Settings().geocodingEndpoints())
+        assertEquals(listOf(public), Settings(customGeocodingUrl = "   ").geocodingEndpoints())
+
+        // Özel adres dolu + fallback açık (varsayılan) → özel, sonra genel.
+        assertEquals(
+            listOf(customEndpoint, public),
+            Settings(customGeocodingUrl = "$customBase/").geocodingEndpoints()
+        )
+        assertEquals(
+            listOf(customEndpoint, public),
+            Settings(customGeocodingUrl = customBase).geocodingEndpoints()
+        )
+        // Zaten /v1/search ile biten adres iki kez eklenmez.
+        assertEquals(
+            listOf(customEndpoint, public),
+            Settings(customGeocodingUrl = customEndpoint).geocodingEndpoints()
+        )
+
+        // Fallback kapalı → yalnız kendi sunucu.
+        assertEquals(
+            listOf(customEndpoint),
+            Settings(customGeocodingUrl = customBase, geoPublicFallback = false).geocodingEndpoints()
+        )
+        // Özel adres yokken fallback kapalı olsa bile aranacak tek uç genel Open-Meteo'dur.
+        assertEquals(
+            listOf(public),
+            Settings(geoPublicFallback = false).geocodingEndpoints()
+        )
+        // Özel adres genel adresin kendisiyse liste tekilleştirilir.
+        assertEquals(
+            listOf(public),
+            Settings(customGeocodingUrl = public).geocodingEndpoints()
+        )
+        assertEquals(
+            listOf(public),
+            Settings(customGeocodingUrl = public, geoPublicFallback = false).geocodingEndpoints()
+        )
+    }
+
+    @Test
+    fun geocodingEndpoint_staysBackwardCompatibleWithFirstEndpoint() {
+        val custom = "https://geo.example.com/v1/search"
+        assertEquals(
+            custom,
+            Settings(customGeocodingUrl = "https://geo.example.com", geoPublicFallback = false).geocodingEndpoint()
+        )
+        assertEquals(custom, Settings(customGeocodingUrl = "https://geo.example.com/").geocodingEndpoint())
+        assertEquals(ServerDefaults.GEOCODING_URL, Settings().geocodingEndpoint())
+        assertEquals(ServerDefaults.GEOCODING_URL, Settings(geoPublicFallback = false).geocodingEndpoint())
+        // Eski varsayılan: özel adres yokken ve fallback açıkken ilk uç genel Open-Meteo'dur.
+        assertEquals(
+            "https://geo.example.com/v1/search",
+            Settings(geoEnabled = true, customGeocodingUrl = "https://geo.example.com/").geocodingEndpoint()
+        )
+    }
+
+    @Test
+    fun geocodingSourceLabel_matchesEffectiveEndpoints() {
+        assertEquals("Yalnız genel Open-Meteo", Settings().geocodingSourceLabel())
+        assertEquals("Yalnız genel Open-Meteo", Settings(geoPublicFallback = false).geocodingSourceLabel())
+        assertEquals(
+            "Yalnız genel Open-Meteo",
+            Settings(customGeocodingUrl = ServerDefaults.GEOCODING_URL).geocodingSourceLabel()
+        )
+        assertEquals(
+            "Kendi sunucu → Genel Open-Meteo",
+            Settings(customGeocodingUrl = "https://geo.example.com").geocodingSourceLabel()
+        )
+        assertEquals(
+            "Yalnız kendi sunucu",
+            Settings(customGeocodingUrl = "https://geo.example.com", geoPublicFallback = false)
+                .geocodingSourceLabel()
+        )
+    }
+
+    @Test
+    fun customGeocodingValidation_usesPlainLanguageAndSkipsWhenDisabled() {
+        assertEquals(
+            "Adres https:// ile başlamalıdır.",
+            Settings(customGeocodingUrl = "http://geo.example.com").customGeocodingValidationError()
+        )
+        assertNull(Settings(customGeocodingUrl = "https://geo.example.com").customGeocodingValidationError())
+        assertNull(Settings(customGeocodingUrl = "   ").customGeocodingValidationError())
+        assertNull(
+            Settings(customGeocodingUrl = "http://geo.example.com", geoEnabled = false)
+                .customGeocodingValidationError()
+        )
     }
 
     @Test

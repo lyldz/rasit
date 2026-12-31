@@ -37,6 +37,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -54,6 +55,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
@@ -70,6 +74,7 @@ import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.model.TempUnit
 import com.lyldz.rasit.data.model.ThemeMode
 import com.lyldz.rasit.data.model.WindUnit
+import com.lyldz.rasit.data.weather.ServerProbeMessages
 import com.lyldz.rasit.ui.components.Hairline
 import com.lyldz.rasit.ui.components.LineIcon
 import com.lyldz.rasit.ui.components.LineIconKind
@@ -77,7 +82,9 @@ import com.lyldz.rasit.ui.components.PrimaryButton
 import com.lyldz.rasit.ui.components.SecondaryButton
 import com.lyldz.rasit.ui.components.SectionTitle
 import com.lyldz.rasit.ui.components.UpdateSection
+import com.lyldz.rasit.ui.ServerTestUiState
 import com.lyldz.rasit.ui.UpdateUiState
+import com.lyldz.rasit.ui.theme.LocalReducedMotion
 import com.lyldz.rasit.ui.theme.LocalRasitPalette
 import com.lyldz.rasit.ui.theme.tnum
 import kotlin.math.roundToInt
@@ -92,7 +99,11 @@ fun SettingsScreen(
     onCheckUpdates: () -> Unit = {},
     onDownloadUpdate: (UpdateInfo) -> Unit = {},
     onCancelUpdateDownload: () -> Unit = {},
-    onInstallReady: () -> Unit = {}
+    onInstallReady: () -> Unit = {},
+    serverTestState: ServerTestUiState = ServerTestUiState.Idle,
+    onTestServer: (String?) -> Unit = {},
+    onResetServerTest: () -> Unit = {},
+    onReopenOnboarding: () -> Unit = {}
 ) {
     val palette = LocalRasitPalette.current
     val context = LocalContext.current
@@ -134,6 +145,11 @@ fun SettingsScreen(
         if (settings.customServerUrl != serverUrlInput.trim()) {
             serverUrlInput = settings.customServerUrl
         }
+    }
+    // Adres alanı (veya sunucu ön ayarı) değişince eski bağlantı testi sonucu geçersizdir.
+    val reducedMotion = LocalReducedMotion.current
+    LaunchedEffect(serverUrlInput, settings.serverPreset) {
+        if (serverTestState !is ServerTestUiState.Idle) onResetServerTest()
     }
     var geocodingInput by remember { mutableStateOf(settings.customGeocodingUrl) }
     var geocodingError by remember { mutableStateOf<String?>(null) }
@@ -177,9 +193,9 @@ fun SettingsScreen(
                     Spacer(Modifier.height(4.dp))
                     ThemeMode.values().forEach { mode ->
                         val detail = when (mode) {
-                            ThemeMode.SYSTEM -> "Cihazın açık/koyu ayarını izler"
-                            ThemeMode.LIGHT -> "Arduaz & Taş açık palet"
-                            ThemeMode.DARK -> "Saf siyah OLED arka plan"
+                            ThemeMode.SYSTEM -> "Telefonunuzun temasına uyar"
+                            ThemeMode.LIGHT -> "Arduaz & Taş, açık"
+                            ThemeMode.DARK -> "Saf siyah, OLED için"
                         }
                         ChoiceRow(
                             title = mode.label,
@@ -246,8 +262,9 @@ fun SettingsScreen(
                     Spacer(Modifier.height(4.dp))
                     ServerPreset.values().forEach { preset ->
                         val detail = when (preset) {
-                            ServerPreset.OPEN_METEO -> "Varsayılan · api.open-meteo.com"
-                            ServerPreset.CUSTOM -> "Kendi Open-Meteo adresiniz"
+                            ServerPreset.OPEN_METEO -> "Varsayılan · ek ayar gerekmez"
+                            ServerPreset.CUSTOM ->
+                                "Kendi Open-Meteo uyumlu HTTPS sunucunuz (ör. Tailscale üzerinden)"
                         }
                         ChoiceRow(
                             title = preset.label,
@@ -277,7 +294,7 @@ fun SettingsScreen(
                             },
                             modifier = Modifier.fillMaxWidth(),
                             label = { Text("Sunucu adresi") },
-                            placeholder = { Text("https://ornek.sunucu") },
+                            placeholder = { Text(ServerDefaults.CUSTOM_SERVER_PLACEHOLDER) },
                             singleLine = true,
                             isError = serverError != null,
                             shape = RoundedCornerShape(12.dp),
@@ -309,6 +326,21 @@ fun SettingsScreen(
                                 }
                             }
                         )
+                        Spacer(Modifier.height(8.dp))
+                        SecondaryButton(
+                            text = "Bağlantıyı test et",
+                            onClick = { onTestServer(serverUrlInput) },
+                            enabled = serverTestState !is ServerTestUiState.Testing,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        ServerTestResultRow(serverTestState, reducedMotion)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Bağlantı testi sunucuya küçük bir istek gönderir; veri indirmez.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.muted
+                        )
                     }
                     val activeError = settings.customServerValidationError()
                     if (activeError == null && settings.forecastBaseUrl().isNotBlank()) {
@@ -316,6 +348,13 @@ fun SettingsScreen(
                         Text(
                             text = "Etkin adres: ${settings.forecastBaseUrl()}",
                             style = MaterialTheme.typography.labelSmall.tnum(),
+                            color = palette.muted
+                        )
+                    } else if (settings.serverPreset == ServerPreset.CUSTOM) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "Etkin adres yok — geçerli bir sunucu adresi kaydedin.",
+                            style = MaterialTheme.typography.labelSmall,
                             color = palette.muted
                         )
                     }
@@ -327,8 +366,8 @@ fun SettingsScreen(
                     SectionTitle("Şehir arama")
                     Spacer(Modifier.height(4.dp))
                     SwitchRow(
-                        title = "Yabancı şehir araması",
-                        subtitle = "Türkiye dışı ve ek şehirler için Open-Meteo Geocoding",
+                        title = "Yurt dışı şehir arama",
+                        subtitle = "Türkiye dışındaki şehirleri de arayın (Open-Meteo araması)",
                         checked = settings.geoEnabled,
                         onCheckedChange = { enabled ->
                             geocodingError = null
@@ -344,7 +383,7 @@ fun SettingsScreen(
                                 geocodingError = null
                             },
                             modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Geocoding sunucusu (isteğe bağlı)") },
+                            label = { Text("Şehir arama sunucusu (isteğe bağlı)") },
                             placeholder = { Text(ServerDefaults.GEOCODING_URL) },
                             singleLine = true,
                             isError = geocodingError != null,
@@ -368,7 +407,11 @@ fun SettingsScreen(
                                 text = "Adresi kaydet",
                                 onClick = {
                                     val raw = geocodingInput.trim()
-                                    val error = if (raw.isEmpty()) null else Settings.validateHttpsUrl(raw, "Geocoding adresi girin.")
+                                    val error = if (raw.isEmpty()) {
+                                        null
+                                    } else {
+                                        Settings.validateHttpsUrl(raw, "Şehir arama adresi girin.")
+                                    }
                                     if (error != null) {
                                         geocodingError = error
                                     } else {
@@ -378,12 +421,51 @@ fun SettingsScreen(
                                 }
                             )
                         }
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
                         Text(
-                            text = "Etkin adres: ${settings.geocodingEndpoint()}",
+                            text = "Etkin kaynak: ${settings.geocodingSourceLabel()}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.text
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "Kullanılan adres: ${settings.geocodingEndpoint()}",
                             style = MaterialTheme.typography.labelSmall.tnum(),
                             color = palette.muted
                         )
+                        val customGeocoding = settings.customGeocodingUrl.isNotBlank()
+                        if (settings.serverPreset == ServerPreset.CUSTOM || customGeocoding) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = if (customGeocoding && !settings.geoPublicFallback) {
+                                    "Kendi Open-Meteo sunucunuzda şehir arama yoktur; yalnız kendi sunucunuz kullanılır."
+                                } else {
+                                    "Kendi Open-Meteo sunucunuzda şehir arama yoktur; " +
+                                        "yurt dışı şehirler genel Open-Meteo'dan aranır."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.muted
+                            )
+                        }
+                        if (customGeocoding) {
+                            Spacer(Modifier.height(8.dp))
+                            SwitchRow(
+                                title = if (settings.geoPublicFallback) {
+                                    "Genel Open-Meteo'ya da sor"
+                                } else {
+                                    "Yalnız kendi sunucum"
+                                },
+                                subtitle = if (settings.geoPublicFallback) {
+                                    "Kendi sunucunuzda sonuç bulunamazsa genel Open-Meteo da aranır."
+                                } else {
+                                    "Yurt dışı şehir arama yalnız kendi sunucunuz üzerinden yapılır."
+                                },
+                                checked = settings.geoPublicFallback,
+                                onCheckedChange = { fallback ->
+                                    onUpdate { it.copy(geoPublicFallback = fallback) }
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -394,7 +476,7 @@ fun SettingsScreen(
                     Spacer(Modifier.height(4.dp))
                     SwitchRow(
                         title = "Hava uyarıları",
-                        subtitle = "Yağmur ve şiddetli hava için bildirim",
+                        subtitle = "Yağmur ve fırtına için önceden haber ver",
                         checked = settings.notificationsEnabled,
                         onCheckedChange = { enabled ->
                             onUpdate { it.copy(notificationsEnabled = enabled) }
@@ -405,9 +487,9 @@ fun SettingsScreen(
                         NotificationPermissionRow(
                             title = "Bildirim izni",
                             status = when {
-                                !notificationsGranted -> "Android 13 ve üzeri için izin gerekli"
-                                !systemNotificationsEnabled -> "Sistemde bildirimler kapalı"
-                                else -> "Bildirim izni verildi"
+                                !notificationsGranted -> "Bildirim izni henüz verilmedi"
+                                !systemNotificationsEnabled -> "Telefon ayarlarında bildirimler kapalı"
+                                else -> "Bildirimler açık"
                             },
                             ok = notificationsGranted && systemNotificationsEnabled,
                             actionText = when {
@@ -443,7 +525,7 @@ fun SettingsScreen(
                             )
                         }
                         Text(
-                            text = "Sonraki 6 saatte yağış olasılığı bu eşiğin üzerine çıkarsa bildirim gönderilir.",
+                            text = "Önümüzdeki 2 saatte yağış ihtimali %${rainThreshold.roundToInt()}'i geçerse haber veririz.",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.muted
                         )
@@ -475,7 +557,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Uyarılar saatte bir arka plan yenilemesinde değerlendirilir. Aynı olay için 3–6 saat bekleme uygulanır.",
+                            text = "Uyarılar saatte bir kontrol edilir; aynı olay için 3–6 saatte bir hatırlatırız.",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.muted
                         )
@@ -485,7 +567,7 @@ fun SettingsScreen(
                     Spacer(Modifier.height(8.dp))
                     SwitchRow(
                         title = "Canlı hava durumu bildirimi",
-                        subtitle = "Üst çubukta sürekli sıcaklık ve durum (Android 16+ Canlı Güncellemeler)",
+                        subtitle = "Üst çubukta anlık sıcaklık (Android 16+)",
                         checked = settings.liveNotificationEnabled,
                         onCheckedChange = { enabled ->
                             onUpdate { it.copy(liveNotificationEnabled = enabled) }
@@ -497,9 +579,9 @@ fun SettingsScreen(
                             livePromotable && notificationsGranted && systemNotificationsEnabled
                         val liveStatus = when {
                             Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA ->
-                                "Android 16+ Canlı Güncellemeler bu cihazda yok; sessiz sürekli bildirim gösterilir."
+                                "Bu telefon Canlı Güncellemeler'i desteklemiyor; sıcaklık sessiz bir bildirimde görünür."
                             !notificationsGranted || !systemNotificationsEnabled ->
-                                "Bildirim izni kapalı; canlı bildirim görünmez."
+                                "Bildirim izni olmadan canlı bildirim görünmez."
                             livePromotable -> "Android canlı güncelleme izni: Açık"
                             else -> "Android canlı güncelleme izni: Kapalı — Ayarlar > Bildirimler'den canlı güncellemeleri açın."
                         }
@@ -510,7 +592,7 @@ fun SettingsScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "HyperOS 3: HyperIsland açıksa kamera adacığında, kapalıysa sol üstte beyaz hap olarak görünür. Gizli miui.focus.* meta verisi kullanılmaz; doğrudan Android 16/17 Canlı Güncellemeler API'si kullanılır.",
+                            text = "Xiaomi HyperOS 3'te HyperIsland açıksa kamera adacığında, kapalıysa sol üstte görünür. Standart Android Canlı Güncellemeler API'si kullanılır.",
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.muted
                         )
@@ -585,9 +667,66 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.labelMedium.tnum(),
                         color = palette.muted
                     )
+                    Spacer(Modifier.height(12.dp))
+                    SecondaryButton(
+                        text = "Tanıtımı yeniden gör",
+                        onClick = onReopenOnboarding,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
+    }
+}
+
+/**
+ * "Bağlantıyı test et" sonucu: boşta hiçbir şey çizmez; test sürerken kısa spinner
+ * (hareket azaltma açıksa yalnız metin), başarıda accent renkli "Erişilebilir · 165 ms",
+ * hatada warn renkli net Türkçe mesaj. Sonuç satırı `liveRegion = Polite` ile TalkBack'e
+ * otomatik duyurulur.
+ */
+@Composable
+private fun ServerTestResultRow(state: ServerTestUiState, reducedMotion: Boolean) {
+    val palette = LocalRasitPalette.current
+    when (state) {
+        ServerTestUiState.Idle -> Unit
+        ServerTestUiState.Testing -> Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 24.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (!reducedMotion) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    color = palette.accent,
+                    strokeWidth = 2.dp
+                )
+            }
+            Text(
+                text = "Bağlantı test ediliyor…",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.muted
+            )
+        }
+        is ServerTestUiState.Success -> Text(
+            text = ServerProbeMessages.reachable(state.latencyMs),
+            style = MaterialTheme.typography.bodyMedium.tnum(),
+            color = palette.accent,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { liveRegion = LiveRegionMode.Polite }
+        )
+        is ServerTestUiState.Failure -> Text(
+            text = state.message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = palette.warn,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { liveRegion = LiveRegionMode.Polite }
+        )
     }
 }
 

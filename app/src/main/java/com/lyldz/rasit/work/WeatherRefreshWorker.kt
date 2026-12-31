@@ -12,9 +12,35 @@ import androidx.work.WorkerParameters
 import com.lyldz.rasit.RasitApplication
 import com.lyldz.rasit.alerts.WeatherAlertEvaluator
 import com.lyldz.rasit.data.model.Forecast
+import com.lyldz.rasit.data.model.SavedCity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
+
+/** İşçinin canlı bildirim için seçtiği eylem (saf karar; kolay test edilir). */
+internal sealed interface LiveWeatherUpdate {
+    data class Show(val forecast: Forecast, val cityName: String) : LiveWeatherUpdate
+
+    data object Cancel : LiveWeatherUpdate
+}
+
+/**
+ * Seçili şehir ve yenileme sonucuna göre canlı bildirim kararını verir:
+ * - Canlı bildirim kapalıysa, seçili şehir yoksa veya o şehrin önbelleği yoksa iptal edilir
+ *   (seçim değiştiyse eski şehrin bildirimi ekranda kalmaz).
+ * - Yenileme başarısız olsa bile aynı şehrin son önbelleği varsa gösterilir; bayatlık
+ *   geri sayımını [com.lyldz.rasit.alerts.LiveWeatherFormat] cihaz saatine göre gizler.
+ */
+internal fun resolveLiveWeatherUpdate(
+    liveNotificationEnabled: Boolean,
+    city: SavedCity?,
+    cachedForecast: Forecast?
+): LiveWeatherUpdate {
+    if (!liveNotificationEnabled || city == null || cachedForecast == null) {
+        return LiveWeatherUpdate.Cancel
+    }
+    return LiveWeatherUpdate.Show(forecast = cachedForecast, cityName = city.name)
+}
 
 /**
  * Saatte bir çalışır: seçili şehrin önbelleğini yeniler, eşik aşılırsa
@@ -35,36 +61,50 @@ class WeatherRefreshWorker(
             val cities = container.cityRepository.cities.first()
             val selectedId = container.cityRepository.selectedCityId.first()
             val city = cities.firstOrNull { it.id == selectedId } ?: cities.firstOrNull()
-            var refreshedForecast: Forecast? = null
+            var selectedForecast: Forecast? = null
             if (city != null) {
                 val outcome = container.weatherRepository.refresh(city, settings)
                 if (outcome.error != null) hadError = true
                 val cached = outcome.cached
+                // Başarısız yenilemede de aynı şehrin son önbelleği kullanılabilir (bayat olabilir;
+                // LiveWeatherFormat yaş kuralı geri sayımı gizler). Önbellek yoksa aşağıda iptal edilir.
+                selectedForecast = cached?.forecast
                 if (outcome.error == null && cached != null) {
-                    refreshedForecast = cached.forecast
                     val state = container.alertStateStore.load()
                     val now = System.currentTimeMillis()
-                    val alerts = WeatherAlertEvaluator.evaluate(
+                    // Ekran şeridiyle aynı ortak akış: minutely_15 + saatlik fallback, AQI/UV dahil.
+                    val evaluation = WeatherAlertEvaluator.evaluateAll(
                         forecast = cached.forecast,
+                        airQuality = cached.airQuality,
                         settings = settings,
                         state = state,
                         now = now,
-                        cityName = city.name
+                        cityName = city.name,
+                        cityId = city.id
                     )
-                    if (alerts.isNotEmpty()) {
-                        alerts.forEach { container.notificationHelper.notifyAlert(it) }
+                    if (evaluation.alerts.isNotEmpty()) {
+                        evaluation.alerts.forEach { container.notificationHelper.notifyAlert(it) }
                         container.alertStateStore.save(
-                            WeatherAlertEvaluator.advanceState(state, alerts, now)
+                            WeatherAlertEvaluator.advanceState(state, evaluation.alerts, now)
                         )
                     }
                 }
             }
-            if (!settings.liveNotificationEnabled) {
-                container.notificationHelper.cancelLiveWeather()
-            } else if (city != null && refreshedForecast != null) {
-                container.notificationHelper.showLiveWeather(refreshedForecast, city.name, settings)
-            } else if (city == null) {
-                container.notificationHelper.cancelLiveWeather()
+            // Canlı bildirim her çalıştırmada seçili şehri yansıtır: şehir değiştiyse eski
+            // şehrin bildirimi kalmaz; önbellek yoksa bildirim kaldırılır.
+            when (
+                val update = resolveLiveWeatherUpdate(
+                    liveNotificationEnabled = settings.liveNotificationEnabled,
+                    city = city,
+                    cachedForecast = selectedForecast
+                )
+            ) {
+                is LiveWeatherUpdate.Show -> container.notificationHelper.showLiveWeather(
+                    update.forecast,
+                    update.cityName,
+                    settings
+                )
+                LiveWeatherUpdate.Cancel -> container.notificationHelper.cancelLiveWeather()
             }
             container.widgetUpdater.updateAll()
             if (hadError) Result.retry() else Result.success()

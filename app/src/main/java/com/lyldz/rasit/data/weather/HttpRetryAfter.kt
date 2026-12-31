@@ -32,6 +32,18 @@ class HttpRateLimitException(
 class HttpOfflineException(cause: Throwable? = null) :
     Exception("İnternet bağlantısı yok veya sunucu adı çözümlenemedi.", cause)
 
+/** Okuma zaman aşımı; genel ağ hatasından ayrı ele alınır (kendi sunucu ısınıyor olabilir). */
+class HttpTimeoutException(cause: Throwable? = null) :
+    Exception("Sunucu zamanında yanıt vermedi.", cause)
+
+/**
+ * TLS el sıkışma / sertifika doğrulama hatası. Sunucu adı çözümlenip TCP bağlantısı
+ * kurulsa bile güvenli bağlantı kurulamadığında fırlatılır; genel ağ hatasından ayrı
+ * ele alınır (ör. kendi sunucuda Tailscale Serve sertifikası sorunu).
+ */
+class HttpTlsException(cause: Throwable? = null) :
+    Exception("Güvenli bağlantı (TLS) kurulamadı.", cause)
+
 /**
  * `Retry-After` başlığını hem saniye (`"120"`) hem HTTP-date (RFC 7231 / IMF-fixdate,
  * örn. `"Wed, 21 Oct 2015 07:28:00 GMT"`) biçiminde güvenli biçimde ayrıştırır.

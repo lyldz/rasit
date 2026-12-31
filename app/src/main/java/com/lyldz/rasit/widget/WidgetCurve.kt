@@ -7,7 +7,7 @@ import com.lyldz.rasit.util.Units
 /** Arduaz & Taş widget paleti (Android Canvas ve Glance için tek kaynak). */
 object WidgetPaletteSpec {
     val LIGHT_BACKGROUND: Int = 0xFFF5F4EF.toInt()
-    val LIGHT_SURFACE: Int = 0xFFECEAE2.toInt()
+    val LIGHT_SURFACE: Int = 0xFFE6E4DC.toInt()
     val LIGHT_TEXT: Int = 0xFF17191C.toInt()
     val LIGHT_MUTED: Int = 0xFF535A61.toInt()
     val LIGHT_ACCENT: Int = 0xFF285875.toInt()

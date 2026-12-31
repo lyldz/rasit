@@ -6,7 +6,7 @@ plugins {
     alias(libs.plugins.roborazzi)
 }
 
-val appVersion = "0.1.4"
+val appVersion = "0.2.0"
 val (major, minor, patch) = appVersion.split(".").map { it.toInt() }
 
 val releaseKeystorePath = System.getenv("KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
@@ -81,6 +81,14 @@ android {
         unitTests {
             isReturnDefaultValues = true
             isIncludeAndroidResources = true
+            all { test ->
+                // JDK HttpURLConnection, Origin / Access-Control-Request-Method gibi CORS
+                // preflight başlıklarını varsayılan olarak sessizce düşürür; Android'in
+                // HttpURLConnection'ı düşürmez. Kendi sunucu OPTIONS probu bu başlıklarla
+                // 200 döndüğü için birim testlerinde gerçek davranışı doğrulamak üzere
+                // yalnız test JVM'inde açılır (üretim/APK davranışını etkilemez).
+                test.systemProperty("sun.net.http.allowRestrictedHeaders", "true")
+            }
         }
     }
 

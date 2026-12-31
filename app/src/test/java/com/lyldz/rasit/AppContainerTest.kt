@@ -2,10 +2,15 @@ package com.lyldz.rasit
 
 import android.app.Activity
 import android.app.Application
+import com.lyldz.rasit.data.geocoding.OpenMeteoGeocodingDataSource
 import com.lyldz.rasit.data.model.ForecastModel
+import com.lyldz.rasit.data.model.ServerDefaults
+import com.lyldz.rasit.data.model.ServerPreset
 import com.lyldz.rasit.data.model.Settings
+import com.lyldz.rasit.data.weather.DefaultServerProbe
 import com.lyldz.rasit.di.ActivityForegroundState
 import com.lyldz.rasit.di.StartedActivityCounter
+import com.lyldz.rasit.di.defaultGeocodingDataSourceFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -49,6 +54,39 @@ class AppContainerTest {
 
         assertSame(source, deps.container.geocodingDataSourceFactory(settings))
         assertEquals(listOf(settings), seen)
+    }
+
+    @Test
+    fun appContainer_exposesDefaultServerProbe() {
+        val deps = TestContainer()
+        assertTrue(deps.container.serverProbe is DefaultServerProbe)
+    }
+
+    @Test
+    fun defaultGeocodingFactory_providesOrderedEndpointsFromSettings() {
+        val factory = defaultGeocodingDataSourceFactory()
+        val customBase = "https://geo.example.com"
+        val customEndpoint = "$customBase/v1/search"
+
+        val customWithFallback = Settings(
+            serverPreset = ServerPreset.CUSTOM,
+            customServerUrl = "https://ornek.tailnet.ts.net:8445",
+            customGeocodingUrl = customBase
+        )
+        val fallbackSource = factory(customWithFallback) as OpenMeteoGeocodingDataSource
+        assertEquals(
+            listOf(customEndpoint, ServerDefaults.GEOCODING_URL),
+            fallbackSource.configuredEndpoints()
+        )
+
+        // "Yalnız kendi sunucum": genel Open-Meteo uç noktası hiç listeye girmez.
+        val ownOnly = factory(customWithFallback.copy(geoPublicFallback = false))
+            as OpenMeteoGeocodingDataSource
+        assertEquals(listOf(customEndpoint), ownOnly.configuredEndpoints())
+
+        // Özel şehir arama adresi yok → yalnız genel Open-Meteo.
+        val publicSource = factory(Settings()) as OpenMeteoGeocodingDataSource
+        assertEquals(listOf(ServerDefaults.GEOCODING_URL), publicSource.configuredEndpoints())
     }
 
     @Test

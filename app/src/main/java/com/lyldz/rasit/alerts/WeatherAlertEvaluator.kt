@@ -19,17 +19,32 @@ data class WeatherAlert(
     val kind: AlertKind,
     val title: String,
     val body: String,
-    val signature: String
+    val signature: String,
+    /** Uyarının ait olduğu şehir anahtarı (id varsa id, yoksa ad); şehir bazlı cooldown için. */
+    val cityKey: String? = null
 )
 
+/** Bir şehrin son uyarı kaydı: aynı olay imzası ve bildirim zamanı. */
+data class AlertRecord(
+    val at: Long = 0L,
+    val signature: String? = null
+)
+
+/**
+ * Uyarı bekleme durumu. [rainByCity]/[severeByCity] şehir bazlı cooldown ve imza
+ * korumasını tutar; üst düzey `last*` alanları eski sürüm/geriye uyum ve son bildirim
+ * özeti için güncellenmeye devam eder.
+ */
 data class AlertState(
     val lastRainAt: Long = 0L,
     val lastRainSignature: String? = null,
     val lastSevereAt: Long = 0L,
-    val lastSevereSignature: String? = null
+    val lastSevereSignature: String? = null,
+    val rainByCity: Map<String, AlertRecord> = emptyMap(),
+    val severeByCity: Map<String, AlertRecord> = emptyMap()
 )
 
-enum class WeatherBannerKind { STORM, RAIN, FROST, BAD_AQI, HIGH_UV }
+enum class WeatherBannerKind { STORM, RAIN, FROST, BAD_AQI, POLLEN, HIGH_UV }
 
 enum class WeatherBannerIcon { STORM, RAIN, FROST, AIR_QUALITY, UV }
 
@@ -69,6 +84,19 @@ data class AirQualitySignal(
     val isStale: Boolean
 )
 
+/** Belirgin eşiği aşan tek bir polen türü (ad + tane/m³). */
+data class PollenReading(
+    val name: String,
+    val value: Double
+)
+
+data class PollenSignal(
+    /** Eşiği aşan türler, değere göre azalan sırada. */
+    val readings: List<PollenReading>,
+    val time: String?,
+    val isStale: Boolean
+)
+
 data class UvSignal(
     val uvIndex: Double,
     val time: String?,
@@ -87,6 +115,7 @@ data class WeatherSignals(
     val storm: StormSignal? = null,
     val frost: FrostSignal? = null,
     val airQuality: AirQualitySignal? = null,
+    val pollen: PollenSignal? = null,
     val uv: UvSignal? = null
 )
 
@@ -126,11 +155,17 @@ data class AlertEvaluation(
 
 /**
  * Yağmur olasılığı ve şiddetli hava eşiklerini değerlendirir.
- * Aynı olay ve bekleme süresi içinde tekrar bildirim üretmez (spam koruması).
+ *
+ * - Yağış uyarısı ekran şeridiyle aynı ortak [RainSignal] üzerinden üretilir (minutely_15
+ *   öncelikli, saatlik fallback); yüzde asla mm'den türetilmez.
+ * - Aynı şehirde aynı olay ve bekleme süresi içinde tekrar bildirim üretilmez (spam koruması).
+ *   İmza ve cooldown şehir bazlıdır; farklı şehirler birbirini susturmaz.
  */
 object WeatherAlertEvaluator {
     const val RAIN_COOLDOWN_MS: Long = 3L * 60L * 60L * 1000L
     const val SEVERE_COOLDOWN_MS: Long = 6L * 60L * 60L * 1000L
+
+    /** Eski 6 saatlik yağış penceresi sabiti (geriye uyum); yağış uyarıları [RainSignal] 2 saatlik penceresini kullanır. */
     const val RAIN_LOOKAHEAD_HOURS: Int = 6
     const val SEVERE_LOOKAHEAD_HOURS: Int = 12
     const val HEAVY_PRECIP_MM: Double = 10.0
@@ -139,6 +174,15 @@ object WeatherAlertEvaluator {
     const val BAD_AQI_THRESHOLD: Int = 60
     const val HIGH_UV_THRESHOLD: Double = 6.0
     const val AQI_MAX_AGE_HOURS: Long = 3L
+
+    /** Çimen, huş ve ambrosya için belirgin polen eşiği (tane/m³). */
+    const val HIGH_POLLEN_THRESHOLD: Double = 20.0
+
+    /** Kızılağaç, pelin ve zeytin için belirgin polen eşiği (tane/m³). */
+    const val POLLEN_THRESHOLD: Double = 10.0
+
+    /** Yağış uyarısı penceresi (RainSignal 2 saatlik pencere). */
+    const val RAIN_WINDOW_HOURS: Int = 2
 
     private enum class SevereKind(val priority: Int) {
         THUNDERSTORM(5),
@@ -168,42 +212,35 @@ object WeatherAlertEvaluator {
         settings: Settings,
         state: AlertState,
         now: Long,
-        cityName: String
+        cityName: String,
+        cityId: String? = null
     ): List<WeatherAlert> {
         if (!settings.notificationsEnabled) return emptyList()
-        val upcoming = ForecastSelector.next24Hours(forecast)
+        val key = cityKey(cityId, cityName)
         val alerts = ArrayList<WeatherAlert>(2)
 
-        val rainWindow = upcoming.take(RAIN_LOOKAHEAD_HOURS)
-        val rainPeak = rainWindow
-            .filter { RainSignal.qualifies(it, settings.rainThresholdPercent) }
-            .maxByOrNull { RainSignal.effectiveProbability(it) }
-        val peakProbability = rainPeak?.let { RainSignal.effectiveProbability(it) } ?: 0
-        if (rainPeak != null) {
-            val signature = "rain:${rainPeak.time.take(13)}"
-            val cooldownPassed = CacheFreshness.ageMs(state.lastRainAt, now) >= RAIN_COOLDOWN_MS
-            if (signature != state.lastRainSignature && cooldownPassed) {
-                val peakMm = rainPeak.precipitationMm ?: 0.0
-                val peakPrecipText = Units.formatPrecip(peakMm)
-                val body = buildString {
-                    append("Önümüzdeki $RAIN_LOOKAHEAD_HOURS saatte yağış olasılığı %$peakProbability")
-                    if (peakMm > 0.0 && peakPrecipText != "0,0 mm") {
-                        append(", beklenen yağış $peakPrecipText")
-                    }
-                    append(".")
-                }
+        // Yağış uyarısı ekran şeridiyle aynı ortak sinyalden gelir: minutely_15 öncelikli,
+        // yoksa saatlik fallback. Yüzde asla mm'den türetilmez; yoksa "olasılık" yazılmaz.
+        val rainSignal = RainSignal.compute(forecast, settings, now, cityName)
+        if (rainSignal != null && rainSignal.isRainExpected) {
+            val eventKey = (rainSignal.startTime ?: rainSignal.windowStartTime).take(13)
+            val signature = "rain:$key:$eventKey"
+            val record = recordFor(state, rain = true, key = key)
+            if (!isSuppressed(record, signature, eventKey, now, RAIN_COOLDOWN_MS)) {
                 alerts.add(
                     WeatherAlert(
                         kind = AlertKind.RAIN,
                         title = "Yağış uyarısı: $cityName",
-                        body = body,
-                        signature = signature
+                        body = rainAlertBody(rainSignal),
+                        signature = signature,
+                        cityKey = key
                     )
                 )
             }
         }
 
         if (settings.severeWeatherEnabled) {
+            val upcoming = ForecastSelector.next24Hours(forecast)
             val severeWindow = upcoming.take(SEVERE_LOOKAHEAD_HOURS)
             val candidates = buildList {
                 severeCandidate(
@@ -223,21 +260,127 @@ object WeatherAlertEvaluator {
             }
             val worst = candidates.maxWithOrNull(SEVERE_COMPARATOR)
             if (worst != null) {
-                val signature = "severe:${worst.time.take(13)}"
-                val cooldownPassed = CacheFreshness.ageMs(state.lastSevereAt, now) >= SEVERE_COOLDOWN_MS
-                if (signature != state.lastSevereSignature && cooldownPassed) {
+                val eventKey = worst.time.take(13)
+                val signature = "severe:$key:$eventKey"
+                val record = recordFor(state, rain = false, key = key)
+                if (!isSuppressed(record, signature, eventKey, now, SEVERE_COOLDOWN_MS)) {
                     alerts.add(
                         WeatherAlert(
                             kind = AlertKind.SEVERE,
                             title = "Şiddetli hava uyarısı: $cityName",
-                            body = "$cityName için önümüzdeki $SEVERE_LOOKAHEAD_HOURS saatte ${severeDetail(worst)}",
-                            signature = signature
+                            body = severeBody(cityName, worst),
+                            signature = signature,
+                            cityKey = key
                         )
                     )
                 }
             }
         }
         return alerts
+    }
+
+    /** Şehir anahtarı: kayıtlı şehirde kararlı `cityId`, yoksa şehir adı. */
+    private fun cityKey(cityId: String?, cityName: String): String =
+        cityId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: cityName.trim().takeIf { it.isNotEmpty() }
+            ?: "bilinmeyen"
+
+    /**
+     * Şehrin son uyarı kaydını döner. Eski sürümden kalan tek kayıt (şehir bilgisi yok)
+     * yalnız hiç şehir bazlı kayıt yokken uygulanır; böylece yükseltme sonrası bir kez
+     * spam koruması korunur, sonra şehirler birbirini susturmaz.
+     */
+    private fun recordFor(state: AlertState, rain: Boolean, key: String): AlertRecord? {
+        val map = if (rain) state.rainByCity else state.severeByCity
+        map[key]?.let { return it }
+        if (state.rainByCity.isEmpty() && state.severeByCity.isEmpty()) {
+            val at = if (rain) state.lastRainAt else state.lastSevereAt
+            val signature = if (rain) state.lastRainSignature else state.lastSevereSignature
+            if (at > 0L || signature != null) return AlertRecord(at, signature)
+        }
+        return null
+    }
+
+    /**
+     * Aynı olay imzası (şehir dahil) veya şehrin kendi bekleme süresi dolmadıysa uyarıyı susturur.
+     * Eski imza biçimi (`tür:olay`) yalnız olay anahtarı üzerinden eşleştirilir.
+     */
+    private fun isSuppressed(
+        record: AlertRecord?,
+        signature: String,
+        eventKey: String,
+        now: Long,
+        cooldownMs: Long
+    ): Boolean {
+        if (record == null) return false
+        val stored = record.signature
+        val sameEvent = stored == signature ||
+            (stored != null && eventKeyOfSignature(stored) == eventKey)
+        if (sameEvent) return true
+        return CacheFreshness.ageMs(record.at, now) < cooldownMs
+    }
+
+    private fun eventKeyOfSignature(signature: String): String = signature.substringAfterLast(':')
+
+    /** `tür:şehir:olay` biçimindeki yeni imzadan şehir anahtarını çıkarır; eski biçimde `null`. */
+    private fun cityKeyOfSignature(signature: String): String? {
+        val body = signature.substringAfter(':', missingDelimiterValue = "")
+        if (!body.contains(':')) return null
+        return body.substringBeforeLast(':').takeIf { it.isNotBlank() }
+    }
+
+    /** Eşik altı / 0 mm için `null` döner; böylece bildirimde "0,0 mm" görünmez. */
+    private fun formatAlertPrecip(mm: Double?): String? {
+        if (mm == null || !mm.isFinite() || mm <= 0.0) return null
+        val text = Units.formatPrecip(mm)
+        if (text == "0,0 mm" || text == "—") return null
+        return text
+    }
+
+    /**
+     * Yağış uyarısı gövdesi: 2 saatlik pencere özeti, başlangıç saati, en yoğun an/şiddet
+     * ve yalnız gerçek olasılık alanı varsa yüzde. Saatlik fallback açıkça belirtilir.
+     */
+    private fun rainAlertBody(signal: RainSignal): String {
+        // Zamanlama minutely_15'ten geliyorsa "saatlik tahmine göre" denmez; yalnız
+        // olasılık saatlikten geldiyse yüzdenin yanında kaynak belirtilir.
+        val hourlyTiming = signal.source == RainSignalSource.HOURLY
+        val hourlyProbability = signal.probabilitySource == RainProbabilitySource.HOURLY
+        val startClock = clockOrNull(signal.startTime)
+        val peakClock = clockOrNull(signal.peakTime)
+        val peakType = signal.peakWeatherCode?.let { RainSignal.rainTypeFor(it) }
+        val mainType = signal.rainType.takeIf { it != "yağış" } ?: peakType ?: "yağış"
+        val peakTypeDiffers = peakType != null && peakType != mainType && peakType != "yağış"
+        val peakMmText = formatAlertPrecip(signal.peakPrecipitationMm)
+        return buildString {
+            if (hourlyTiming) append("Saatlik tahmine göre önümüzdeki ") else append("Önümüzdeki ")
+            append(RAIN_WINDOW_HOURS).append(" saatte ")
+            append(mainType).append(" bekleniyor")
+            if (startClock != null) {
+                if (hourlyTiming) {
+                    append(" (başlangıç ").append(startClock).append(")")
+                } else {
+                    append(" (").append(startClock).append(" civarı başlıyor)")
+                }
+            }
+            append(".")
+            if (peakClock != null && (peakMmText != null || peakTypeDiffers)) {
+                append(" En yoğun ").append(if (hourlyTiming) "saat " else "15 dakika ").append(peakClock)
+                val details = listOfNotNull(peakType.takeIf { peakTypeDiffers }, peakMmText)
+                if (details.isNotEmpty()) append(": ").append(details.joinToString(", "))
+                append(".")
+            } else if (peakMmText != null) {
+                append(" En yoğun ").append(if (hourlyTiming) "saatte" else "15 dakikada")
+                append(" ").append(peakMmText).append(".")
+            }
+            signal.probabilityPercent?.let { probability ->
+                append(" Olasılık %").append(probability)
+                if (!hourlyTiming && hourlyProbability) {
+                    append(" (saatlik tahmin)")
+                }
+                append(".")
+            }
+        }
     }
 
     private fun severeCandidate(
@@ -257,16 +400,22 @@ object WeatherAlertEvaluator {
         return SevereCandidate(kind, time, precipitationMm, windGustsKmh)
     }
 
+    private fun severeBody(cityName: String, candidate: SevereCandidate): String {
+        val clock = clockOrNull(candidate.time)
+        return buildString {
+            append(cityName).append(" için önümüzdeki ").append(SEVERE_LOOKAHEAD_HOURS).append(" saatte ")
+            append(severeDetail(candidate))
+            if (clock != null) append(" En yoğun an ").append(clock).append(" civarı.")
+        }
+    }
+
     private fun severeDetail(candidate: SevereCandidate): String = when (candidate.kind) {
         SevereKind.THUNDERSTORM -> "gök gürültülü fırtına bekleniyor."
         SevereKind.FREEZING_RAIN -> "donan yağmur bekleniyor."
         SevereKind.HEAVY_SNOW -> "yoğun kar yağışı bekleniyor."
         SevereKind.HEAVY_RAIN -> {
-            if (candidate.precipitationMm > 0.0) {
-                "kuvvetli yağış bekleniyor (${Units.formatPrecip(candidate.precipitationMm)})."
-            } else {
-                "kuvvetli yağış bekleniyor."
-            }
+            val mmText = formatAlertPrecip(candidate.precipitationMm)
+            if (mmText != null) "kuvvetli yağış bekleniyor ($mmText)." else "kuvvetli yağış bekleniyor."
         }
         SevereKind.WIND -> "kuvvetli rüzgâr hamlesi bekleniyor."
     }
@@ -274,9 +423,19 @@ object WeatherAlertEvaluator {
     fun advanceState(state: AlertState, alerts: List<WeatherAlert>, now: Long): AlertState {
         var next = state
         for (alert in alerts) {
+            val key = alert.cityKey ?: cityKeyOfSignature(alert.signature)
+            val record = AlertRecord(at = now, signature = alert.signature)
             next = when (alert.kind) {
-                AlertKind.RAIN -> next.copy(lastRainAt = now, lastRainSignature = alert.signature)
-                AlertKind.SEVERE -> next.copy(lastSevereAt = now, lastSevereSignature = alert.signature)
+                AlertKind.RAIN -> next.copy(
+                    lastRainAt = now,
+                    lastRainSignature = alert.signature,
+                    rainByCity = if (key != null) next.rainByCity + (key to record) else next.rainByCity
+                )
+                AlertKind.SEVERE -> next.copy(
+                    lastSevereAt = now,
+                    lastSevereSignature = alert.signature,
+                    severeByCity = if (key != null) next.severeByCity + (key to record) else next.severeByCity
+                )
             }
         }
         return next
@@ -292,10 +451,11 @@ object WeatherAlertEvaluator {
         settings: Settings,
         state: AlertState,
         now: Long,
-        cityName: String
+        cityName: String,
+        cityId: String? = null
     ): AlertEvaluation {
         val signals = collectSignals(forecast, airQuality, settings, now, cityName)
-        val alerts = evaluate(forecast, settings, state, now, cityName)
+        val alerts = evaluate(forecast, settings, state, now, cityName, cityId)
         return AlertEvaluation(alerts, bannerDecision(signals, settings))
     }
 
@@ -321,12 +481,13 @@ object WeatherAlertEvaluator {
             storm = detectStorm(forecast, stale, offset),
             frost = detectFrost(forecast, stale, offset),
             airQuality = detectAirQuality(airQuality, anchor, stale),
+            pollen = detectPollen(airQuality, anchor, stale),
             uv = detectUv(forecast, stale, offset)
         )
     }
 
     /**
-     * Öncelik sırası: fırtına → yakın yağış → don/kırağı → kötü AQI → yüksek UV.
+     * Öncelik sırası: fırtına → yakın yağış → don/kırağı → kötü AQI → belirgin polen → yüksek UV.
      * Bayat veya verisi eksik sinyaller elenir; hiçbir koşul yoksa `null` döner.
      * Bildirim tercihleri (notificationsEnabled/severeWeatherEnabled) şeridi gizlemez;
      * yağış eşiği [signals] hesaplanırken `settings.rainThresholdPercent` ile uygulanır.
@@ -337,6 +498,7 @@ object WeatherAlertEvaluator {
             signals.rain?.takeIf { !it.isStale && it.isRainExpected }?.let { add(rainBanner(it)) }
             signals.frost?.takeIf { !it.isStale }?.let { add(frostBanner(it, settings)) }
             signals.airQuality?.takeIf { !it.isStale }?.let { add(airQualityBanner(it)) }
+            signals.pollen?.takeIf { !it.isStale }?.let { add(pollenBanner(it)) }
             signals.uv?.takeIf { !it.isStale }?.let { add(uvBanner(it)) }
         }.filter { !it.isStale }
         if (candidates.isEmpty()) return null
@@ -423,16 +585,52 @@ object WeatherAlertEvaluator {
         val aqi = airQuality?.europeanAqi ?: return null
         if (aqi <= BAD_AQI_THRESHOLD) return null
         val time = airQuality.time.takeIf { it.isNotBlank() }
-        val signalTime = parseLocalTime(time)
-        val timeStale = if (signalTime != null && anchor != null) {
+        return AirQualitySignal(
+            europeanAqi = aqi,
+            time = time,
+            isStale = forecastStale || isAirQualityTimeStale(airQuality, anchor)
+        )
+    }
+
+    /** Hava kalitesi zamanı `current.time`'a göre [AQI_MAX_AGE_HOURS] saatten eski mi? */
+    private fun isAirQualityTimeStale(airQuality: AirQuality, anchor: LocalDateTime?): Boolean {
+        val signalTime = parseLocalTime(airQuality.time.takeIf { it.isNotBlank() })
+        return if (signalTime != null && anchor != null) {
             Duration.between(signalTime, anchor).toMinutes() > AQI_MAX_AGE_HOURS * 60L
         } else {
             false
         }
-        return AirQualitySignal(
-            europeanAqi = aqi,
-            time = time,
-            isStale = forecastStale || timeStale
+    }
+
+    /**
+     * Belirgin polen: çimen/huş/ambrosya ≥ [HIGH_POLLEN_THRESHOLD], diğer türler
+     * ≥ [POLLEN_THRESHOLD] tane/m³ ise sinyal üretir. AQI düşük olsa da çalışır;
+     * AQI verisi gibi bayat/yaşlıysa [PollenSignal.isStale] ile elenir.
+     */
+    private fun detectPollen(
+        airQuality: AirQuality?,
+        anchor: LocalDateTime?,
+        forecastStale: Boolean
+    ): PollenSignal? {
+        if (airQuality == null) return null
+        val readings = buildList {
+            fun consider(name: String, value: Double?, threshold: Double) {
+                if (value != null && value.isFinite() && value >= threshold) {
+                    add(PollenReading(name, value))
+                }
+            }
+            consider("Kızılağaç", airQuality.alderPollen, POLLEN_THRESHOLD)
+            consider("Huş", airQuality.birchPollen, HIGH_POLLEN_THRESHOLD)
+            consider("Çimen", airQuality.grassPollen, HIGH_POLLEN_THRESHOLD)
+            consider("Pelin", airQuality.mugwortPollen, POLLEN_THRESHOLD)
+            consider("Zeytin", airQuality.olivePollen, POLLEN_THRESHOLD)
+            consider("Ambrosya", airQuality.ragweedPollen, HIGH_POLLEN_THRESHOLD)
+        }.sortedWith(compareByDescending<PollenReading> { it.value }.thenBy { it.name })
+        if (readings.isEmpty()) return null
+        return PollenSignal(
+            readings = readings,
+            time = airQuality.time.takeIf { it.isNotBlank() },
+            isStale = forecastStale || isAirQualityTimeStale(airQuality, anchor)
         )
     }
 
@@ -545,6 +743,26 @@ object WeatherAlertEvaluator {
             text = "Hava kalitesi: $category",
             accessibilityText = "Hava kalitesi indeksi ${signal.europeanAqi} ($category). " +
                 "Dışarıda uzun süre kalmayın.",
+            destination = BannerDestination.AIR_QUALITY,
+            startTime = signal.time,
+            startEpochSec = null,
+            isStale = signal.isStale
+        )
+    }
+
+    private fun pollenBanner(signal: PollenSignal): WeatherBannerSignal {
+        // En yüksek 3 tür yeterli; erişilebilirlik metni tek cümlede kalsın.
+        val top = signal.readings.take(3)
+        val summary = top.joinToString(", ") { "${it.name} ${Units.formatNumber(it.value, 0)}" } +
+            " tane/m³"
+        return WeatherBannerSignal(
+            kind = WeatherBannerKind.POLLEN,
+            icon = WeatherBannerIcon.AIR_QUALITY,
+            level = BannerLevel.MODERATE,
+            priority = 15,
+            text = "Polen yüksek",
+            accessibilityText = "Polen seviyesi yüksek: $summary. " +
+                "Hassas bireyler dışarıda dikkatli olsun.",
             destination = BannerDestination.AIR_QUALITY,
             startTime = signal.time,
             startEpochSec = null,

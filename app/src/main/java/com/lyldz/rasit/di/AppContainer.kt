@@ -29,7 +29,9 @@ import com.lyldz.rasit.data.model.RadarTileSource
 import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.repository.DefaultWeatherRepository
 import com.lyldz.rasit.data.repository.WeatherRepository
+import com.lyldz.rasit.data.weather.DefaultServerProbe
 import com.lyldz.rasit.data.weather.OpenMeteoWeatherDataSource
+import com.lyldz.rasit.data.weather.ServerProbe
 import com.lyldz.rasit.radar.RainViewerRadarSource
 import com.lyldz.rasit.widget.GlanceWidgetUpdater
 import com.lyldz.rasit.widget.WidgetUpdater
@@ -73,8 +75,23 @@ class AppContainer(
     val updaterService: UpdaterService get() = dependencies.updaterService
     val foregroundState: AppForegroundState get() = dependencies.foregroundState
 
+    /**
+     * Kendi sunucu bağlantı testi. Durum tutmayan hafif bir sınır olduğu için her
+     * erişimde kurulur; testler `SettingsViewModel`'e sahte `ServerProbe` geçirir.
+     */
+    val serverProbe: ServerProbe get() = DefaultServerProbe()
+
     /** Üretim: Application başına tek örneği bu kurucu ile oluşturur. */
     constructor(app: Application) : this(productionDependencies(app))
+}
+
+/**
+ * Üretim şehir arama kaynağı: her ayar anlık görüntüsü için uç noktaları
+ * `Settings.geocodingEndpoints()` üzerinden sıralı olarak verir (kendi sunucu → genel
+ * Open-Meteo fallback'i). Ayrı fonksiyon, Android bağımlılığı olmadan test edilebilir.
+ */
+internal fun defaultGeocodingDataSourceFactory(): (Settings) -> GeocodingDataSource = { settings ->
+    OpenMeteoGeocodingDataSource(endpointsProvider = { settings.geocodingEndpoints() })
 }
 
 private fun productionDependencies(app: Application): AppContainerDependencies {
@@ -101,9 +118,7 @@ private fun productionDependencies(app: Application): AppContainerDependencies {
         weatherRepository = DefaultWeatherRepository(weatherCacheStore) { settings ->
             OpenMeteoWeatherDataSource(settings)
         },
-        geocodingDataSourceFactory = { settings ->
-            OpenMeteoGeocodingDataSource(endpointProvider = { settings.geocodingEndpoint() })
-        },
+        geocodingDataSourceFactory = defaultGeocodingDataSourceFactory(),
         cityCatalog = TurkeyCities(app),
         radarTileSource = RainViewerRadarSource(),
         locationProvider = AndroidLocationProvider(app),

@@ -13,3 +13,5 @@ app/build/
 *.keystore
 *.env
 *.p12
+
+.kotlin/

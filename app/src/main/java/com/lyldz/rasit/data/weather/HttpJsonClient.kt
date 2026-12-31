@@ -13,8 +13,10 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 
 /**
  * Hava durumu / geocoding / radar JSON uç noktaları için hafif HTTP istemcisi.
@@ -25,11 +27,18 @@ import java.net.UnknownHostException
  *   Open-Meteo / RainViewer hostlarından biri olmalıdır.
  * - Okunan yanıt gövdesi 5 MB ile sınırlıdır; aşılırsa `WeatherError.Parse` döner.
  * - HTTP 429 yanıtı `Retry-After` bilgisiyle birlikte [HttpRateLimitException] olarak
- *   taşınır; DNS çözümlemesi başarısız olduğunda (çevrimdışı) [HttpOfflineException]
- *   döner. Diğer HTTP hataları `WeatherError.Server` olarak kalır.
+ *   taşınır; DNS çözümlemesi başarısız olduğunda [HttpOfflineException], okuma zaman
+ *   aşımında [HttpTimeoutException], TLS el sıkışma/sertifika hatasında
+ *   [HttpTlsException] döner. Diğer HTTP hataları `WeatherError.Server` olarak kalır.
  * - İptalde bağlantı çağıran thread'i bloklamadan daemon iş parçacığında kapatılır;
  *   gövde okuması ayrı okuyucu thread'den kanal ile beslendiği için iptal anında
  *   çağıran coroutine beklemeden sonlanır; `CancellationException` yutulmaz.
+ *
+ * [get] JSON gövdeli GET istekleri içindir. [options] ise `OPTIONS` isteği gönderir
+ * (ör. kendi sunucunun erişilebilirlik testi); aynı HTTPS/yönlendirme/iptal kuralları
+ * geçerlidir, yanıt gövdesi boş olabilir ve boş gövde hata sayılmaz. Open-Meteo
+ * `OPTIONS /v1/forecast` yalnız CORS preflight başlıklarıyla (`Origin` +
+ * `Access-Control-Request-Method`) 200 döndürdüğü için bu iki başlık otomatik eklenir.
  */
 class HttpJsonClient(
     private val connectTimeoutMs: Int = 20_000,
@@ -42,7 +51,16 @@ class HttpJsonClient(
     private val openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }
 ) {
 
-    suspend fun get(url: String): String = withContext(Dispatchers.IO) {
+    suspend fun get(url: String): String = execute(url, method = "GET")
+
+    /**
+     * `OPTIONS` isteği gönderir ve yanıt gövdesini döndürür (genellikle boş string).
+     * 2xx dışı yanıtlar [get] ile aynı biçimde hata olarak fırlatılır; yönlendirmeler
+     * aynı güvenlik doğrulayıcılarıyla izlenir.
+     */
+    suspend fun options(url: String): String = execute(url, method = "OPTIONS")
+
+    private suspend fun execute(url: String, method: String): String = withContext(Dispatchers.IO) {
         val cancelScope = HttpCancellation.CancelScope(currentCoroutineContext()[Job])
         try {
             val initial = URL(url)
@@ -54,11 +72,19 @@ class HttpJsonClient(
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val conn = openConnection(current).apply {
-                    requestMethod = "GET"
+                    requestMethod = method
                     connectTimeout = connectTimeoutMs
                     readTimeout = readTimeoutMs
                     instanceFollowRedirects = false
-                    setRequestProperty("Accept", "application/json")
+                    if (method == "OPTIONS") {
+                        // Open-Meteo OPTIONS'u yalnız CORS preflight isteğine 200 döner;
+                        // başlıksız istek 404 olur. Origin sabit ve zararsızdır, veri taşımaz.
+                        setRequestProperty("Accept", "*/*")
+                        setRequestProperty("Origin", OPTIONS_ORIGIN)
+                        setRequestProperty("Access-Control-Request-Method", OPTIONS_REQUEST_METHOD)
+                    } else {
+                        setRequestProperty("Accept", "application/json")
+                    }
                     setRequestProperty("User-Agent", "Rasit/${BuildConfig.VERSION_NAME} (Android)")
                 }
                 cancelScope.attach(conn)
@@ -67,7 +93,7 @@ class HttpJsonClient(
                 if (code in 300..399 && code != 304) {
                     val location = conn.getHeaderField("Location")
                     cancelScope.detachCurrent()
-                    conn.disconnect()
+                    HttpCancellation.disconnectAsync(conn)
                     if (redirects >= maxRedirects || location.isNullOrBlank()) {
                         throw WeatherException(WeatherError.Network)
                     }
@@ -103,8 +129,12 @@ class HttpJsonClient(
             throw e
         } catch (e: CancellationException) {
             throw e
+        } catch (e: SocketTimeoutException) {
+            throw HttpTimeoutException(e)
         } catch (e: UnknownHostException) {
             throw HttpOfflineException(e)
+        } catch (e: SSLException) {
+            throw HttpTlsException(e)
         } catch (_: IOException) {
             currentCoroutineContext().ensureActive()
             throw WeatherException(WeatherError.Network)
@@ -162,6 +192,10 @@ class HttpJsonClient(
         const val DEFAULT_MAX_RESPONSE_BYTES: Long = 5L * 1024 * 1024
         const val DEFAULT_MAX_REDIRECTS: Int = 4
         private const val ERROR_BODY_SNIPPET_LIMIT = 4096
+
+        /** `OPTIONS` probunda gönderilen CORS preflight başlıkları (Open-Meteo 200 için şart). */
+        const val OPTIONS_ORIGIN: String = "https://rasit.app"
+        const val OPTIONS_REQUEST_METHOD: String = "GET"
 
         private val KNOWN_API_HOSTS = setOf(
             "api.open-meteo.com",

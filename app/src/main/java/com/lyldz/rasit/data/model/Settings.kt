@@ -26,7 +26,7 @@ enum class ForecastModel(val label: String, val detail: String, val apiValue: St
 
 enum class ServerPreset(val label: String) {
     OPEN_METEO("Open-Meteo"),
-    CUSTOM("Özel")
+    CUSTOM("Kendi Sunucu")
 }
 
 object ServerDefaults {
@@ -35,6 +35,12 @@ object ServerDefaults {
     const val GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
     const val OPEN_METEO_HOST = "api.open-meteo.com"
     const val OPEN_METEO_AIR_HOST = "air-quality-api.open-meteo.com"
+
+    /**
+     * Kendi sunucu adresi alanının örnek metni. Gerçek bir sunucu adresi değildir;
+     * kullanıcı kendi Tailscale/HTTPS adresini girer.
+     */
+    const val CUSTOM_SERVER_PLACEHOLDER = "https://makine.tailnet.ts.net:8445"
 }
 
 data class Settings(
@@ -46,10 +52,18 @@ data class Settings(
     val customServerUrl: String = "",
     val geoEnabled: Boolean = true,
     val customGeocodingUrl: String = "",
+    /**
+     * Kendi sunucu için özel geocoding adresi girildiğinde bile yabancı şehir
+     * aramasının genel Open-Meteo Geocoding'e düşmesine izin verir. Varsayılan `true`:
+     * kullanıcı "yalnız kendi sunucum" demek isterse Ayarlar'dan kapatabilir.
+     */
+    val geoPublicFallback: Boolean = true,
     val notificationsEnabled: Boolean = true,
     val liveNotificationEnabled: Boolean = true,
     val rainThresholdPercent: Int = 50,
-    val severeWeatherEnabled: Boolean = true
+    val severeWeatherEnabled: Boolean = true,
+    /** İlk açılış karşılama/izin akışı tamamlandı mı? Eski kurulumlarda `false` → bir kez gösterilir. */
+    val onboardingCompleted: Boolean = false
 ) {
     fun forecastBaseUrl(): String = when (serverPreset) {
         ServerPreset.OPEN_METEO -> ServerDefaults.OPEN_METEO_FORECAST_URL
@@ -74,9 +88,45 @@ data class Settings(
         }
     }
 
-    fun geocodingEndpoint(): String {
+    /**
+     * Yabancı şehir aramasında sırayla denenecek uç noktalar.
+     *
+     * - Özel adres girildiyse normalize edilmiş hâli (`…/v1/search`) ilk sıradadır.
+     * - Genel Open-Meteo uç noktası; özel adres yoksa her zaman, varsa yalnız
+     *   [geoPublicFallback] açıkken (ve özel adres zaten genel adres değilken) eklenir.
+     *
+     * Böylece kendi sunucusunda `/v1/search` olmasa bile yurt dışı arama çalışmaya devam
+     * eder; kullanıcı "yalnız kendi sunucum" derse genel uç nokta hiç çağrılmaz.
+     */
+    fun geocodingEndpoints(): List<String> = buildList {
+        val custom = normalizedCustomGeocodingEndpoint()
+        if (custom != null) add(custom)
+        if ((geoPublicFallback || custom == null) && custom != ServerDefaults.GEOCODING_URL) {
+            add(ServerDefaults.GEOCODING_URL)
+        }
+    }
+
+    /** Geriye uyumlu tek uç nokta erişimi: sıralı listenin ilki (ya da genel adres). */
+    fun geocodingEndpoint(): String =
+        geocodingEndpoints().firstOrNull() ?: ServerDefaults.GEOCODING_URL
+
+    /**
+     * Şehir aramasında fiilen kullanılan kaynağın kısa, kullanıcıya dönük etiketi.
+     * Ayarlar ekranı bunu "Etkin kaynak" satırında gösterir.
+     */
+    fun geocodingSourceLabel(): String {
+        val custom = normalizedCustomGeocodingEndpoint()
+        return when {
+            custom == null || custom == ServerDefaults.GEOCODING_URL -> "Yalnız genel Open-Meteo"
+            geoPublicFallback -> "Kendi sunucu → Genel Open-Meteo"
+            else -> "Yalnız kendi sunucu"
+        }
+    }
+
+    /** Özel şehir arama adresini `…/v1/search` uç noktasına normalize eder; boşsa null. */
+    private fun normalizedCustomGeocodingEndpoint(): String? {
         val custom = customGeocodingUrl.trim().trimEnd('/')
-        if (custom.isEmpty()) return ServerDefaults.GEOCODING_URL
+        if (custom.isEmpty()) return null
         return if (custom.endsWith("/search")) custom else "$custom/v1/search"
     }
 
@@ -87,8 +137,18 @@ data class Settings(
 
     fun customGeocodingValidationError(): String? {
         if (!geoEnabled || customGeocodingUrl.isBlank()) return null
-        return validateHttpsUrl(customGeocodingUrl, "Geocoding adresi girin.")
+        return validateHttpsUrl(customGeocodingUrl, "Şehir arama adresi girin.")
     }
+
+    /**
+     * Kendi sunucu (Tailscale/soğuk Open-Meteo) ilk yanıtı 1–2 dakikaya varabildiği için
+     * özel sunucuda daha uzun okuma zaman aşımı kullanılır; genel Open-Meteo varsayılanı korunur.
+     */
+    fun forecastConnectTimeoutMs(): Int =
+        if (serverPreset == ServerPreset.CUSTOM) 10_000 else 20_000
+
+    fun forecastReadTimeoutMs(): Int =
+        if (serverPreset == ServerPreset.CUSTOM) 120_000 else 30_000
 
     companion object {
         fun normalizeCustomServerUrl(raw: String): String = raw.trim().trimEnd('/')

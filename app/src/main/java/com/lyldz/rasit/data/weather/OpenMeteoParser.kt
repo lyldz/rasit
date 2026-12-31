@@ -1,6 +1,7 @@
 package com.lyldz.rasit.data.weather
 
 import com.lyldz.rasit.data.model.AirQuality
+import com.lyldz.rasit.data.model.CitySummary
 import com.lyldz.rasit.data.model.CurrentWeather
 import com.lyldz.rasit.data.model.DailyPoint
 import com.lyldz.rasit.data.model.Forecast
@@ -17,6 +18,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 
 /**
  * Open-Meteo `/v1/forecast`, `/v1/air-quality` ve RainViewer yanıtlarını
@@ -56,7 +60,7 @@ object OpenMeteoParser {
                 current = current,
                 hourly = parseHourly(root.optJSONObject("hourly")),
                 daily = parseDaily(root.optJSONObject("daily")),
-                minutely15 = parseMinutely15(root.optJSONObject("minutely_15"))
+                minutely15 = parseMinutely15(root.optJSONObject("minutely_15"), current.time)
             )
         } catch (e: WeatherException) {
             throw e
@@ -180,17 +184,29 @@ object OpenMeteoParser {
      * `minutely_15` bloğunu güvenli ayrıştırır. Blok yoksa/bozuksa `null` döner (veri yok);
      * blok varsa kısa dizi, null, non-finite veya aralık dışı değerler nokta bazında temizlenir
      * ve saatlik/günlük tahmini asla etkilemez.
+     *
+     * `past_days=1` yanıtı dün 00:00'dan başlayabildiği için [anchorTime] (`current.time`)
+     * öncesindeki geçmiş noktalar atılır ve yalnız ilk
+     * [Minutely15Point.MAX_STORED_POINTS] (48 saat) nokta saklanır; böylece önbellek/CPU
+     * 1056 noktalı yanıtlarla şişmez. Tüketiciler zaten `current.time`'dan ileriye bakıyordu.
      */
-    private fun parseMinutely15(minutely: JSONObject?): List<Minutely15Point>? {
+    private fun parseMinutely15(minutely: JSONObject?, anchorTime: String?): List<Minutely15Point>? {
         if (minutely == null) return null
         return try {
             val times = minutely.optJSONArray("time") ?: return null
             val precips = minutely.optJSONArray("precipitation")
             val probs = minutely.optJSONArray("precipitation_probability")
             val codes = minutely.optJSONArray("weather_code")
-            val result = ArrayList<Minutely15Point>(times.length())
+            val anchor = anchorTime?.trim()?.takeIf { it.isNotBlank() }?.let(::parseLocalDateTime)
+            val result = ArrayList<Minutely15Point>(minOf(times.length(), Minutely15Point.MAX_STORED_POINTS))
             for (i in 0 until times.length()) {
+                if (result.size >= Minutely15Point.MAX_STORED_POINTS) break
                 val rawTime = times.optStringOrNull(i)?.trim()?.takeIf { it.isNotBlank() } ?: continue
+                if (anchor != null) {
+                    // Geçmiş noktalar (past_days=1) hiçbir tüketici tarafından kullanılmaz.
+                    val time = parseLocalDateTime(rawTime) ?: continue
+                    if (time.isBefore(anchor)) continue
+                }
                 val mm = precips.doubleAt(i)?.takeIf { it >= 0.0 }
                 val probability = probs.intAt(i)?.takeIf { it in 0..100 }
                 val code = codes.intAt(i)?.takeIf { it in 0..99 }
@@ -207,6 +223,84 @@ object OpenMeteoParser {
             null
         }
     }
+
+    /**
+     * Şehirler listesi batch yanıtını (`/v1/forecast` çoklu koordinat) sıra bazlı
+     * [CitySummary] listesine çevirir.
+     *
+     * - Yanıt JSON dizisi ya da (tek şehirde) tekil nesne olabilir.
+     * - İstenen sırayla eşlenir; eksik/nesne olmayan öğe `null` olur.
+     * - Alan bazında eksik/geçersiz değerler `null`'a indirgenir; öğe yine döner.
+     * - `error:true` → [WeatherError.Server] (400); bozuk JSON → [WeatherError.Parse].
+     * - `current.time`/`daily.time` tarih doğrulaması yapılmaz; sıra ve uzunluk esastır.
+     */
+    fun parseCitySummaries(json: String, fetchedAt: Long, expectedCount: Int): List<CitySummary?> {
+        if (expectedCount <= 0) return emptyList()
+        try {
+            val trimmed = json.trimStart()
+            if (trimmed.startsWith("[")) {
+                val array = try {
+                    JSONArray(json)
+                } catch (_: Exception) {
+                    throw WeatherException(WeatherError.Parse)
+                }
+                return List(expectedCount) { index ->
+                    if (index >= array.length()) {
+                        null
+                    } else {
+                        parseCitySummaryItem(array.optJSONObject(index), fetchedAt)
+                    }
+                }
+            }
+            val root = try {
+                JSONObject(json)
+            } catch (_: Exception) {
+                throw WeatherException(WeatherError.Parse)
+            }
+            if (root.optBoolean("error", false)) {
+                throw WeatherException(WeatherError.Server(400))
+            }
+            // Tekil nesne yalnız tek şehir için güvenle eşlenebilir; birden fazla şehir
+            // istendiğinde sunucu dizi döndürmeliydi (sıra eşlemesi güvenli değil).
+            if (expectedCount != 1) throw WeatherException(WeatherError.Parse)
+            return listOf(parseCitySummaryItem(root, fetchedAt))
+        } catch (e: WeatherException) {
+            throw e
+        } catch (_: Exception) {
+            throw WeatherException(WeatherError.Parse)
+        }
+    }
+
+    private fun parseCitySummaryItem(item: JSONObject?, fetchedAt: Long): CitySummary? {
+        if (item == null) return null
+        if (item.optBoolean("error", false)) {
+            throw WeatherException(WeatherError.Server(400))
+        }
+        val current = item.optJSONObject("current")
+        val daily = item.optJSONObject("daily")
+        val weatherCode = current?.optStrictIntOrNull("weather_code")?.takeIf { it in 0..99 }
+        val isDay = when (current?.optStrictIntOrNull("is_day")) {
+            0 -> false
+            1 -> true
+            else -> true
+        }
+        return CitySummary(
+            temperatureC = current?.optStrictDoubleOrNull("temperature_2m"),
+            weatherCode = weatherCode,
+            isDay = isDay,
+            tempMaxC = daily?.optJSONArray("temperature_2m_max")?.optStrictDoubleOrNull(0),
+            tempMinC = daily?.optJSONArray("temperature_2m_min")?.optStrictDoubleOrNull(0),
+            precipitationProbabilityMax = daily
+                ?.optJSONArray("precipitation_probability_max")
+                ?.optStrictIntOrNull(0)
+                ?.takeIf { it in 0..100 },
+            fetchedAt = fetchedAt
+        )
+    }
+
+    private fun parseLocalDateTime(raw: String): LocalDateTime? = runCatching {
+        LocalDateTime.parse(raw.trim(), DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+    }.getOrNull()
 
     private fun JSONObject.requireDouble(key: String): Double =
         doubleOrNull(key) ?: throw WeatherException(WeatherError.Parse)
@@ -246,6 +340,29 @@ object ForecastSelector {
         if (currentDate.isBlank()) return forecast.daily.firstOrNull()
         return forecast.daily.firstOrNull { it.date == currentDate }
             ?: forecast.daily.firstOrNull { it.date >= currentDate }
+    }
+
+    /**
+     * Bugünden (dahil) itibaren en fazla [limit] gün. `past_days=1` ile gelen dünkü
+     * günü listeden çıkarır; gün etiketleri ("Bugün"/"Yarın") böylece doğru kalır.
+     */
+    fun upcomingDays(forecast: Forecast, limit: Int = 10): List<DailyPoint> {
+        if (limit <= 0) return emptyList()
+        val currentDate = forecast.current.time.take(10)
+        if (currentDate.isBlank()) return forecast.daily.take(limit)
+        return forecast.daily.filter { it.date >= currentDate }.take(limit)
+    }
+
+    /**
+     * Bugünden bir önceki takvim günü ("dün"). Eski önbelleklerde veya veri yoksa `null`
+     * döner; daha eski bir güne düşülmez ("Dün yoksa gizli" davranışı).
+     */
+    fun yesterday(forecast: Forecast): DailyPoint? {
+        val currentDate = forecast.current.time.take(10)
+        if (currentDate.isBlank()) return null
+        val yesterday = runCatching { LocalDate.parse(currentDate).minusDays(1).toString() }.getOrNull()
+            ?: return null
+        return forecast.daily.firstOrNull { it.date == yesterday }
     }
 }
 

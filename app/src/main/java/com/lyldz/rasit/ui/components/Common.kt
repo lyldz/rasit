@@ -6,8 +6,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,6 +30,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.lyldz.rasit.data.model.WeatherError
@@ -42,7 +44,7 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     val palette = LocalRasitPalette.current
     Text(
         text = text,
-        modifier = modifier,
+        modifier = modifier.semantics { heading() },
         style = MaterialTheme.typography.titleMedium,
         color = palette.text
     )
@@ -172,13 +174,16 @@ fun ErrorState(
     onRetry: () -> Unit,
     onOpenSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    title: String = "Hava durumu alınamadı",
+    title: String = "Hava durumu şu an alınamıyor",
     message: String? = null
 ) {
     val palette = LocalRasitPalette.current
-    val body = message ?: error?.message ?: "Veri alınamadı."
+    val body = message ?: error?.message ?: "Veri gelmedi. Tekrar deneyin."
+    // Kendi sunucu hataları (zaman aşımı / ulaşılamama) da Ayarlar eylemini hak eder.
     val showSettings = onOpenSettings != null && (
-        error is WeatherError.Network || error is WeatherError.Server || error is WeatherError.InvalidServer
+        error is WeatherError.Network || error is WeatherError.Server ||
+            error is WeatherError.InvalidServer || error is WeatherError.Timeout ||
+            error is WeatherError.CustomServerUnreachable
         )
     Column(
         modifier = modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 32.dp),
@@ -199,7 +204,12 @@ fun ErrorState(
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(20.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        // %200 fontta iki buton yan yana sığmazsa alt satıra sarar; hedefler 48 dp kalır.
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             PrimaryButton(text = "Tekrar dene", onClick = onRetry)
             if (showSettings) {
                 SecondaryButton(text = "Ayarlar", onClick = onOpenSettings)
@@ -282,7 +292,11 @@ fun InlineErrorBanner(
             color = palette.text
         )
         Spacer(Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp)
+        ) {
             TextButton(
                 onClick = onRetry,
                 modifier = Modifier.heightIn(min = 48.dp),
