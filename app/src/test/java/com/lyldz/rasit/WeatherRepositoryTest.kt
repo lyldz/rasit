@@ -19,7 +19,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -582,6 +585,180 @@ class WeatherRepositoryTest {
             assertEquals(previous, outcome.cached)
             assertEquals(previous, store.entries[city.id])
         }
+    }
+
+    @Test
+    fun refresh_fetchesForecastAndAirQualityInParallel() = runBlocking {
+        val store = FakeWeatherCacheStore()
+        val city = testCity("a", "A")
+        val forecast = testForecast(fetchedAt = 2_000L, temperatureC = 14.0)
+        val air = testAirQuality(aqi = 42)
+        val forecastStarted = CompletableDeferred<Unit>()
+        val airStarted = CompletableDeferred<Unit>()
+        val repository = DefaultWeatherRepository(store) { _ ->
+            object : WeatherDataSource {
+                override suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast {
+                    forecastStarted.complete(Unit)
+                    // Sıralı çalışırsa burada sonsuza kadar bekler; paralelde AQI dalı da başlar.
+                    airStarted.await()
+                    return forecast
+                }
+
+                override suspend fun fetchAirQuality(latitude: Double, longitude: Double): AirQuality {
+                    airStarted.complete(Unit)
+                    forecastStarted.await()
+                    return air
+                }
+            }
+        }
+
+        val outcome = withTimeout(5_000L) { repository.refresh(city, Settings()) }
+
+        assertNull(outcome.error)
+        assertEquals(forecast, outcome.cached!!.forecast)
+        assertEquals(air, outcome.cached!!.airQuality)
+        assertTrue(forecastStarted.isCompleted)
+        assertTrue(airStarted.isCompleted)
+    }
+
+    @Test
+    fun refresh_airQualityEarlyFailure_doesNotCancelForecastAndPreservesPreviousAirQuality() = runBlocking {
+        val store = FakeWeatherCacheStore()
+        val city = testCity("a", "A")
+        val previous = testCached(fetchedAt = 1_000L, temperatureC = 12.0).copy(
+            airQuality = testAirQuality(aqi = 30),
+            airQualityFailed = false
+        )
+        store.entries[city.id] = previous
+        val forecast = testForecast(fetchedAt = 2_000L, temperatureC = 14.0, weatherCode = 61)
+        val forecastStarted = CompletableDeferred<Unit>()
+        val forecastGate = CompletableDeferred<Unit>()
+        val airFailed = CompletableDeferred<Unit>()
+        val repository = DefaultWeatherRepository(store) { _ ->
+            object : WeatherDataSource {
+                override suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast {
+                    forecastStarted.complete(Unit)
+                    forecastGate.await()
+                    return forecast
+                }
+
+                override suspend fun fetchAirQuality(latitude: Double, longitude: Double): AirQuality {
+                    try {
+                        throw WeatherException(WeatherError.Network)
+                    } finally {
+                        airFailed.complete(Unit)
+                    }
+                }
+            }
+        }
+
+        val refresh = async(Dispatchers.Default) { repository.refresh(city, Settings()) }
+        withTimeout(5_000L) {
+            forecastStarted.await()
+            airFailed.await()
+        }
+        forecastGate.complete(Unit)
+        val outcome = withTimeout(5_000L) { refresh.await() }
+
+        assertNull(outcome.error)
+        val cached = outcome.cached!!
+        assertEquals(forecast, cached.forecast)
+        assertEquals(previous.airQuality, cached.airQuality)
+        assertEquals(30, cached.airQuality!!.europeanAqi)
+        assertTrue(cached.airQualityFailed)
+        assertEquals(cached, store.entries[city.id])
+    }
+
+    @Test
+    fun refresh_forecastFailure_cancelsAirQualityAndPreservesPreviousCache() = runBlocking {
+        val store = FakeWeatherCacheStore()
+        val city = testCity("a", "A")
+        val previous = testCached(fetchedAt = 1_000L, temperatureC = 12.0).copy(
+            airQuality = testAirQuality(aqi = 30),
+            airQualityFailed = false
+        )
+        store.entries[city.id] = previous
+        val airStarted = CompletableDeferred<Unit>()
+        val airCancelled = CompletableDeferred<Unit>()
+        val repository = DefaultWeatherRepository(store) { _ ->
+            object : WeatherDataSource {
+                override suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast {
+                    airStarted.await()
+                    throw WeatherException(WeatherError.Server(503, "bakımda"))
+                }
+
+                override suspend fun fetchAirQuality(latitude: Double, longitude: Double): AirQuality {
+                    airStarted.complete(Unit)
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        airCancelled.complete(Unit)
+                    }
+                }
+            }
+        }
+
+        val outcome = withTimeout(5_000L) { repository.refresh(city, Settings()) }
+
+        assertEquals(WeatherError.Server(503, "bakımda"), outcome.error)
+        assertEquals(previous, outcome.cached)
+        assertEquals(previous, store.entries[city.id])
+        assertTrue("AQI dalı forecast hatasında iptal edilmeli", airCancelled.isCompleted)
+    }
+
+    @Test
+    fun refresh_externalCancellation_cancelsBothBranchesAndPropagatesCancellation() = runBlocking {
+        val store = FakeWeatherCacheStore()
+        val city = testCity("a", "A")
+        val forecastStarted = CompletableDeferred<Unit>()
+        val airStarted = CompletableDeferred<Unit>()
+        val forecastCancelled = CompletableDeferred<Unit>()
+        val airCancelled = CompletableDeferred<Unit>()
+        val repository = DefaultWeatherRepository(store) { _ ->
+            object : WeatherDataSource {
+                override suspend fun fetchForecast(latitude: Double, longitude: Double): Forecast {
+                    forecastStarted.complete(Unit)
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        forecastCancelled.complete(Unit)
+                    }
+                }
+
+                override suspend fun fetchAirQuality(latitude: Double, longitude: Double): AirQuality {
+                    airStarted.complete(Unit)
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        airCancelled.complete(Unit)
+                    }
+                }
+            }
+        }
+
+        val thrown = CompletableDeferred<Throwable>()
+        val job = launch(Dispatchers.Default) {
+            try {
+                repository.refresh(city, Settings())
+                thrown.complete(IllegalStateException("İptal istisnası bekleniyordu"))
+            } catch (e: CancellationException) {
+                thrown.complete(e)
+                throw e
+            }
+        }
+        withTimeout(5_000L) {
+            forecastStarted.await()
+            airStarted.await()
+        }
+        assertTrue(store.entries.isEmpty())
+        job.cancel()
+        job.join()
+
+        val error = withTimeout(5_000L) { thrown.await() }
+        assertTrue("refresh CancellationException fırlatmalı", error is CancellationException)
+        assertTrue("Forecast dalı temiz iptal edilmeli", forecastCancelled.isCompleted)
+        assertTrue("AQI dalı temiz iptal edilmeli", airCancelled.isCompleted)
+        assertTrue(store.entries.isEmpty())
     }
 
     // ---------------------------------------------------------------- CitySummary batch
