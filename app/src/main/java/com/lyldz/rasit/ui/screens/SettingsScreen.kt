@@ -9,6 +9,14 @@ import android.os.Build
 import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,6 +50,7 @@ import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,9 +65,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -103,7 +116,12 @@ fun SettingsScreen(
     serverTestState: ServerTestUiState = ServerTestUiState.Idle,
     onTestServer: (String?) -> Unit = {},
     onResetServerTest: () -> Unit = {},
-    onReopenOnboarding: () -> Unit = {}
+    onReopenOnboarding: () -> Unit = {},
+    /**
+     * Yalnız önizleme/golden testleri için başlangıç durumu. `null` ise kayıtlı geçerli
+     * adres yokken gelişmiş sunucu düzenlemesi otomatik açılır, varsa kapalı başlar.
+     */
+    initialServerEditorExpanded: Boolean? = null
 ) {
     val palette = LocalRasitPalette.current
     val context = LocalContext.current
@@ -141,9 +159,24 @@ fun SettingsScreen(
 
     var serverUrlInput by remember { mutableStateOf(settings.customServerUrl) }
     var serverError by remember { mutableStateOf<String?>(null) }
+    val savedCustomServerUrl = Settings.normalizeCustomServerUrl(settings.customServerUrl)
+    val hasSavedCustomServerUrl = savedCustomServerUrl.isNotEmpty() &&
+        Settings.validateHttpsUrl(savedCustomServerUrl, "Sunucu adresi girin.") == null
+    var serverEditorExpanded by remember {
+        mutableStateOf(
+            initialServerEditorExpanded ?:
+                (settings.serverPreset == ServerPreset.CUSTOM && !hasSavedCustomServerUrl)
+        )
+    }
     LaunchedEffect(settings.customServerUrl) {
         if (settings.customServerUrl != serverUrlInput.trim()) {
             serverUrlInput = settings.customServerUrl
+        }
+    }
+    LaunchedEffect(settings.serverPreset, hasSavedCustomServerUrl) {
+        when {
+            settings.serverPreset != ServerPreset.CUSTOM -> serverEditorExpanded = false
+            !hasSavedCustomServerUrl -> serverEditorExpanded = true
         }
     }
     // Adres alanı (veya sunucu ön ayarı) değişince eski bağlantı testi sonucu geçersizdir.
@@ -272,6 +305,8 @@ fun SettingsScreen(
                             selected = settings.serverPreset == preset,
                             onClick = {
                                 serverError = null
+                                serverEditorExpanded =
+                                    preset == ServerPreset.CUSTOM && !hasSavedCustomServerUrl
                                 onUpdate { it.copy(serverPreset = preset) }
                             }
                         )
@@ -286,77 +321,135 @@ fun SettingsScreen(
                     }
                     if (settings.serverPreset == ServerPreset.CUSTOM) {
                         Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = serverUrlInput,
-                            onValueChange = {
-                                serverUrlInput = it
-                                serverError = null
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Sunucu adresi") },
-                            placeholder = { Text(ServerDefaults.CUSTOM_SERVER_PLACEHOLDER) },
-                            singleLine = true,
-                            isError = serverError != null,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = settingsFieldColors()
-                        )
-                        if (serverError != null) {
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = serverError ?: "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = palette.warn
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        PrimaryButton(
-                            text = "Sunucuyu kaydet",
-                            onClick = {
-                                val error = Settings.validateHttpsUrl(serverUrlInput, "Sunucu adresi girin.")
-                                if (error != null) {
-                                    serverError = error
-                                } else {
-                                    serverError = null
-                                    onUpdate {
-                                        it.copy(
-                                            serverPreset = ServerPreset.CUSTOM,
-                                            customServerUrl = Settings.normalizeCustomServerUrl(serverUrlInput)
-                                        )
-                                    }
+                        if (hasSavedCustomServerUrl) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Kayıtlı adres: $savedCustomServerUrl",
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodyMedium.tnum(),
+                                    color = palette.text,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                TextButton(
+                                    onClick = { serverEditorExpanded = true },
+                                    modifier = Modifier.heightIn(min = 48.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp)
+                                ) {
+                                    Text(
+                                        text = "Düzenle",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = palette.accent
+                                    )
                                 }
                             }
+                            Spacer(Modifier.height(4.dp))
+                        }
+                        ServerAdvancedToggle(
+                            expanded = serverEditorExpanded,
+                            onToggle = { serverEditorExpanded = !serverEditorExpanded }
                         )
-                        Spacer(Modifier.height(8.dp))
-                        SecondaryButton(
-                            text = "Bağlantıyı test et",
-                            onClick = { onTestServer(serverUrlInput) },
-                            enabled = serverTestState !is ServerTestUiState.Testing,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        ServerTestResultRow(serverTestState, reducedMotion)
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Bağlantı testi sunucuya küçük bir istek gönderir; veri indirmez.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.muted
-                        )
-                    }
-                    val activeError = settings.customServerValidationError()
-                    if (activeError == null && settings.forecastBaseUrl().isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = "Etkin adres: ${settings.forecastBaseUrl()}",
-                            style = MaterialTheme.typography.labelSmall.tnum(),
-                            color = palette.muted
-                        )
-                    } else if (settings.serverPreset == ServerPreset.CUSTOM) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = "Etkin adres yok — geçerli bir sunucu adresi kaydedin.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.muted
-                        )
+                        AnimatedVisibility(
+                            visible = serverEditorExpanded,
+                            enter = if (reducedMotion) {
+                                EnterTransition.None
+                            } else {
+                                expandVertically(animationSpec = tween(250)) +
+                                    fadeIn(animationSpec = tween(200))
+                            },
+                            exit = if (reducedMotion) {
+                                ExitTransition.None
+                            } else {
+                                shrinkVertically(animationSpec = tween(200)) +
+                                    fadeOut(animationSpec = tween(150))
+                            }
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = serverUrlInput,
+                                    onValueChange = {
+                                        serverUrlInput = it
+                                        serverError = null
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    label = { Text("Sunucu adresi") },
+                                    placeholder = { Text(ServerDefaults.CUSTOM_SERVER_PLACEHOLDER) },
+                                    singleLine = true,
+                                    isError = serverError != null,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = settingsFieldColors()
+                                )
+                                if (serverError != null) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = serverError ?: "",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.warn
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                PrimaryButton(
+                                    text = "Sunucuyu kaydet",
+                                    onClick = {
+                                        val error = Settings.validateHttpsUrl(
+                                            serverUrlInput,
+                                            "Sunucu adresi girin."
+                                        )
+                                        if (error != null) {
+                                            serverError = error
+                                        } else {
+                                            serverError = null
+                                            val normalized =
+                                                Settings.normalizeCustomServerUrl(serverUrlInput)
+                                            serverUrlInput = normalized
+                                            serverEditorExpanded = false
+                                            onUpdate {
+                                                it.copy(
+                                                    serverPreset = ServerPreset.CUSTOM,
+                                                    customServerUrl = normalized
+                                                )
+                                            }
+                                        }
+                                    }
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                SecondaryButton(
+                                    text = "Bağlantıyı test et",
+                                    onClick = { onTestServer(serverUrlInput) },
+                                    enabled = serverTestState !is ServerTestUiState.Testing,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                ServerTestResultRow(serverTestState, reducedMotion)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "Bağlantı testi sunucuya küçük bir istek gönderir; veri indirmez.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.muted
+                                )
+                                val activeError = settings.customServerValidationError()
+                                if (activeError == null && settings.forecastBaseUrl().isNotBlank()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = "Etkin adres: ${settings.forecastBaseUrl()}",
+                                        style = MaterialTheme.typography.labelSmall.tnum(),
+                                        color = palette.muted
+                                    )
+                                } else if (settings.serverPreset == ServerPreset.CUSTOM) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = "Etkin adres yok — geçerli bir sunucu adresi kaydedin.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.muted
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -676,6 +769,51 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+}
+
+/**
+ * "Gelişmiş" sunucu ayarları açılır bölüm başlığı: en az 48 dp dokunma hedefi,
+ * düğme rolü, başlık ve açık/kapalı semantik durumu; yüksek kontrastlı yüzey/çerçeve.
+ */
+@Composable
+private fun ServerAdvancedToggle(
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    val palette = LocalRasitPalette.current
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(shape)
+            .background(palette.surface)
+            .border(1.dp, palette.border, shape)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = if (expanded) "Gelişmiş ayarları kapat" else "Gelişmiş ayarları aç",
+                onClick = onToggle
+            )
+            .semantics(mergeDescendants = true) {
+                heading()
+                contentDescription = "Gelişmiş sunucu ayarları"
+                stateDescription = if (expanded) "Açık" else "Kapalı"
+            }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Gelişmiş",
+            style = MaterialTheme.typography.labelLarge,
+            color = palette.text
+        )
+        Spacer(Modifier.weight(1f))
+        LineIcon(
+            kind = if (expanded) LineIconKind.UP else LineIconKind.CHEVRON_DOWN,
+            modifier = Modifier.size(18.dp),
+            tint = palette.accent
+        )
     }
 }
 

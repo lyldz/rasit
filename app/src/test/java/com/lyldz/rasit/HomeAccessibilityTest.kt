@@ -75,7 +75,7 @@ class HomeAccessibilityTest : HomeGoldenTestBase() {
         val customSettings = Settings(
             theme = ThemeMode.LIGHT,
             serverPreset = ServerPreset.CUSTOM,
-            customServerUrl = "https://makine.tailnet.ts.net:8445"
+            customServerUrl = "https://sunucu.tailnet.ts.net:8445"
         )
         captureRoboImage("src/test/screenshots/home_error_font200.png") {
             RasitTheme(themeMode = ThemeMode.LIGHT) {
