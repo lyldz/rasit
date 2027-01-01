@@ -73,6 +73,7 @@ object LiveWeatherFormat {
     private const val MINUTES_PER_HOUR = 60L
     private const val MINUTES_PER_DAY = 24L * 60L
     private const val MILLIS_PER_MINUTE = 60_000L
+    private const val CURRENT_OBSERVATION_MINUTES = 15L
 
     /**
      * Durum çubuğu çipi / HyperIsland hapı için çok kısa metin (≤ 7 karakter).
@@ -255,8 +256,8 @@ object LiveWeatherFormat {
             referenceMinute
         ) || hourlyHasCandidates(forecast, hourlyStart, hourlyEnd, referenceMinute)
         val info = minutely ?: hourly
-        val ongoingRainType = if (countdownSafe && info == null) {
-            findOngoingRainType(forecast, settings, nowLocal)
+        val ongoingRainType = if (countdownSafe) {
+            findOngoingRainType(forecast, settings, anchor, nowLocal, referenceMinute)
         } else {
             null
         }
@@ -270,33 +271,58 @@ object LiveWeatherFormat {
 
     /**
      * Şu anda süren yağışın türünü bulur. Yalnız taze veride çağrılır; bayat veride geçmiş
-     * saatlik/15 dakikalık aralıklar süren yağış kanıtı sayılmaz.
+     * saatlik/15 dakikalık aralıklar süren yağış kanıtı sayılmaz. Yalnız cihaz saatinden önce
+     * başlamış (ve halen kapsayan) aralıklar süren yağış kanıtıdır; tam cihaz dakikasında
+     * başlayan nokta yaklaşan yağış olarak kalır. `current.weatherCode` yalnız gözlem zamanı
+     * (`anchor`) cihaz saatini kapsıyorsa kullanılır.
      */
     private fun findOngoingRainType(
         forecast: Forecast,
         settings: Settings,
-        nowLocal: LocalDateTime
+        anchor: LocalDateTime,
+        nowLocal: LocalDateTime,
+        referenceMinute: LocalDateTime
     ): String? {
-        val currentCode = forecast.current.weatherCode
-        if (RainSignal.isRainWeatherCode(currentCode)) {
-            return RainSignal.rainTypeFor(currentCode)
-        }
         val threshold = settings.rainThresholdPercent
+        val currentCoversNow = !nowLocal.isBefore(anchor) &&
+            nowLocal.isBefore(anchor.plusMinutes(CURRENT_OBSERVATION_MINUTES))
+
+        // 1. Cihaz dakikasından önce başlamış ve hâlâ süren en ince taneli 15 dakikalık gözlem.
         val ongoingMinute = forecast.minutely15.orEmpty()
             .mapNotNull { point -> minutelyCandidate(point) }
             .firstOrNull { candidate ->
-                !nowLocal.isBefore(candidate.time) &&
-                    nowLocal.isBefore(candidate.time.plusMinutes(15)) &&
-                    qualifiesMinutely(candidate, threshold)
+                candidate.time.isBefore(referenceMinute) &&
+                    !nowLocal.isBefore(candidate.time) &&
+                    nowLocal.isBefore(candidate.time.plusMinutes(15))
             }
-        if (ongoingMinute != null) return RainSignal.rainTypeFor(ongoingMinute.code)
+        if (ongoingMinute != null) {
+            return if (qualifiesMinutely(ongoingMinute, threshold)) {
+                RainSignal.rainTypeFor(ongoingMinute.code)
+            } else {
+                null
+            }
+        }
+
+        // 2. Cihaz dakikasından önce başlamış ve hâlâ süren saatlik aralık.
         val ongoingHour = ForecastSelector.next24Hours(forecast).firstOrNull { hour ->
             val time = WeatherInsights.parseIsoDateTime(hour.time) ?: return@firstOrNull false
-            !nowLocal.isBefore(time) &&
-                nowLocal.isBefore(time.plusHours(1)) &&
-                RainSignal.qualifies(hour, threshold)
+            time.isBefore(referenceMinute) &&
+                !nowLocal.isBefore(time) &&
+                nowLocal.isBefore(time.plusHours(1))
         }
-        return ongoingHour?.let { RainSignal.rainTypeFor(it.weatherCode) }
+        if (ongoingHour != null) {
+            if (RainSignal.qualifies(ongoingHour, threshold)) {
+                return RainSignal.rainTypeFor(ongoingHour.weatherCode)
+            }
+            if (!currentCoversNow) return null
+        }
+
+        // 3. Yalnız gözlem zamanı cihaz saatini kapsıyorsa mevcut hava koduna güven.
+        val currentCode = forecast.current.weatherCode
+        if (currentCoversNow && RainSignal.isRainWeatherCode(currentCode)) {
+            return RainSignal.rainTypeFor(currentCode)
+        }
+        return null
     }
 
     private fun minutelyCandidate(point: Minutely15Point): MinutelyRainCandidate? {
@@ -442,12 +468,14 @@ object LiveWeatherFormat {
         val current = forecast.current
         val search = searchUpcomingRain(forecast, settings, now)
         val upcomingRain = search.info
+        val ongoingLabel = search.ongoingRainType?.let { ongoingRainLabel(it) }
+        // Yağış hâlâ sürüyorsa süren yağış etiketi, geri sayım/saatten önce gelir.
+        val showOngoing = ongoingLabel != null && search.countdownSafe
         // Geri sayım/saat ve yüzde yalnız veri zamanı cihaz saatiyle uyumluysa gösterilir.
-        val showCountdown = upcomingRain != null && search.countdownSafe
+        val showCountdown = !showOngoing && upcomingRain != null && search.countdownSafe
         val rainClock = upcomingRain?.clock?.takeIf { showCountdown }
         val rainProbability = upcomingRain?.probability?.takeIf { showCountdown }
-        val pendingLabel = upcomingRain?.takeIf { !showCountdown }?.let { pendingRainLabel(it.rainType) }
-        val ongoingLabel = search.ongoingRainType?.let { ongoingRainLabel(it) }
+        val pendingLabel = upcomingRain?.takeIf { !search.countdownSafe }?.let { pendingRainLabel(it.rainType) }
         val rainUnknown = upcomingRain == null && !search.countdownSafe && !search.hasFutureData
 
         val condition = WeatherCodes.describe(current.weatherCode)

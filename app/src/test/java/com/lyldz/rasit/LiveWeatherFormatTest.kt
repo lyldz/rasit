@@ -268,6 +268,54 @@ class LiveWeatherFormatTest {
     }
 
     @Test
+    fun build_consecutiveRainyHourlyIntervals_prioritizesOngoingRainOverCountdown() {
+        // 12:00 ve 13:00 saatlerinin ikisi de yağışlı; 12:30'da yağış hâlâ sürüyor,
+        // bu yüzden 13:00 devam noktası geri sayım olarak gösterilmemeli.
+        val hours = (0 until 12).map { i ->
+            when (i) {
+                0 -> hour(i, prob = 90, mm = 2.0, code = 61)
+                1 -> hour(i, prob = 85, mm = 1.5, code = 61)
+                else -> hour(i)
+            }
+        }
+        val content = LiveWeatherFormat.build(
+            forecast = forecast(hours),
+            cityName = "İstanbul",
+            settings = Settings(rainThresholdPercent = 50),
+            now = anchorNow
+        )
+        assertEquals("İstanbul · Parçalı bulutlu · Yağış sürüyor", content.title)
+        assertFalse(content.title.contains("Yağış 13:00"))
+        assertTrue(content.text.contains("Yağış sürüyor"))
+        assertFalse(content.text.contains("Yağış 13:00"))
+        assertFalse(content.text.contains("Yağışa"))
+        assertNull(content.rainClock)
+        assertNull(content.rainEtaMinutes)
+        assertNull(content.rainProbability)
+        assertEquals("14°", content.shortCriticalText)
+        assertEquals(LiveWeatherProgressMode.TEMPERATURE_RANGE, content.progressMode)
+    }
+
+    @Test
+    fun build_staleCurrentRainCodeAfterRainEnded_doesNotReportOngoingRain() {
+        // Mevcut gözlem 12:30 (kod 61) olsa da cihaz saati 13:15: 13:00 aralığı kuru,
+        // yani yağış bitmiş; bayat mevcut kod "Yağış sürüyor" üretmemeli.
+        val content = LiveWeatherFormat.build(
+            forecast = forecast((0 until 12).map { hour(it) }, currentWeatherCode = 61),
+            cityName = "İstanbul",
+            settings = Settings(rainThresholdPercent = 50),
+            now = nowAt(LocalDateTime.of(2026, 12, 29, 13, 15))
+        )
+        assertEquals("İstanbul · Hafif yağmurlu · Yağış yok", content.title)
+        assertFalse(content.title.contains("Yağış sürüyor"))
+        assertFalse(content.text.contains("Yağış sürüyor"))
+        assertNull(content.rainClock)
+        assertNull(content.rainEtaMinutes)
+        assertNull(content.rainProbability)
+        assertEquals(LiveWeatherProgressMode.TEMPERATURE_RANGE, content.progressMode)
+    }
+
+    @Test
     fun build_freshEndedMinutelyPointWithDryCurrent_showsNoRain() {
         // 12:15 noktası 12:15–12:30 aralığıdır ve cihaz saati 12:30'da bitmiştir.
         val content = LiveWeatherFormat.build(
@@ -449,7 +497,8 @@ class LiveWeatherFormatTest {
         assertTrue(content.text.contains("Yağış 13:00 · %70"))
         assertFalse(content.text.contains("Yağışa"))
 
-        // Minutely pencere de cihaz saatinden başlar: 12:30 noktası geçmiş, 12:45 ilk fırsat (5 dk).
+        // 12:30 noktası 12:30–12:45 aralığıdır ve cihaz saati 12:40'ta hâlâ sürüyor:
+        // geri sayım değil "Yağış sürüyor" gösterilir, geçmiş saat/ilerleyiş yoktur.
         val minutely = listOf(
             minute(0, 0.8, 90, 61),
             minute(15, 0.4, 80, 61)
@@ -458,13 +507,30 @@ class LiveWeatherFormatTest {
         val minutelyContent = LiveWeatherFormat.build(
             forecast(hours, minutely = minutely), "İstanbul", Settings(rainThresholdPercent = 50), minutelyNow
         )
-        assertEquals("İstanbul · Parçalı bulutlu · Yağış 12:45", minutelyContent.title)
-        assertEquals(5L, minutelyContent.rainEtaMinutes)
-        assertEquals("12:45", minutelyContent.shortCriticalText)
-        // 12:30 noktası (90%) geçmiş sayıldığı için kalan 12:45 noktasının gerçek olasılığı 80%.
-        assertEquals(80, minutelyContent.rainProbability)
-        assertTrue(minutelyContent.text.contains("Yağış 12:45 · %80"))
+        assertEquals("İstanbul · Parçalı bulutlu · Yağış sürüyor", minutelyContent.title)
+        assertFalse(minutelyContent.title.contains("Yağış 12:45"))
+        assertNull(minutelyContent.rainClock)
+        assertNull(minutelyContent.rainEtaMinutes)
+        assertNull(minutelyContent.rainProbability)
+        assertEquals("14°", minutelyContent.shortCriticalText)
+        assertEquals(LiveWeatherProgressMode.TEMPERATURE_RANGE, minutelyContent.progressMode)
+        assertTrue(minutelyContent.text.contains("Yağış sürüyor"))
         assertFalse(minutelyContent.text.contains("Yağışa"))
+
+        // Geçmiş nokta (12:15, 90%) sayılmaz: 12:40'ta ilk fırsat 12:45 (5 dk, %80).
+        val pastMinutely = listOf(
+            minute(-15, 1.2, 90, 61),
+            minute(15, 0.4, 80, 61)
+        )
+        val pastContent = LiveWeatherFormat.build(
+            forecast(hours, minutely = pastMinutely), "İstanbul", Settings(rainThresholdPercent = 50), minutelyNow
+        )
+        assertEquals("İstanbul · Parçalı bulutlu · Yağış 12:45", pastContent.title)
+        assertEquals(5L, pastContent.rainEtaMinutes)
+        assertEquals("12:45", pastContent.shortCriticalText)
+        assertEquals(80, pastContent.rainProbability)
+        assertTrue(pastContent.text.contains("Yağış 12:45 · %80"))
+        assertFalse(pastContent.text.contains("Yağışa"))
     }
 
     @Test
