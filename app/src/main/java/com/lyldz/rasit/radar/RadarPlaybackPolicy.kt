@@ -24,7 +24,9 @@ object RadarPlaybackPolicy {
     const val TIMELINE_SLIDER_DESCRIPTION = "Radar zaman çizelgesi"
     const val EMPTY_OR_SINGLE_SLIDER_MIN = 0f
     const val EMPTY_OR_SINGLE_SLIDER_MAX = 1f
-    const val FOCUS_ZOOM = 6.0
+    const val FOCUS_ZOOM = 8.5
+    const val MIN_MAP_ZOOM = 2.0
+    const val MAX_MAP_ZOOM = 13.0
     const val FOCUS_ANIMATION_MS = 600
 
     /** Oynatma en az iki kare gerektirir. */
