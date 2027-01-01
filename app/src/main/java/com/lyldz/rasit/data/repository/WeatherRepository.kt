@@ -14,10 +14,13 @@ import com.lyldz.rasit.data.weather.HttpOfflineException
 import com.lyldz.rasit.data.weather.HttpRateLimitException
 import com.lyldz.rasit.data.weather.HttpTimeoutException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 data class RefreshOutcome(
     val cached: CachedWeather?,
@@ -82,13 +85,32 @@ class DefaultWeatherRepository(
         // "en yeni başarılı yazım kazanır" — başarısız yeni istek eski başarıyı ezmez.
         val startSeq = startSequences.computeIfAbsent(city.id) { AtomicLong() }.incrementAndGet()
         return try {
-            val forecast = source.fetchForecast(city.latitude, city.longitude)
-            val airQuality = try {
-                source.fetchAirQuality(city.latitude, city.longitude)
+            val cancellationCause = AtomicReference<CancellationException?>(null)
+            val (forecast, airQuality) = try {
+                coroutineScope {
+                    val airQualityDeferred = async {
+                        try {
+                            source.fetchAirQuality(city.latitude, city.longitude)
+                        } catch (e: CancellationException) {
+                            cancellationCause.compareAndSet(null, e)
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    val forecastDeferred = async {
+                        try {
+                            source.fetchForecast(city.latitude, city.longitude)
+                        } catch (e: CancellationException) {
+                            cancellationCause.compareAndSet(null, e)
+                            throw e
+                        }
+                    }
+                    forecastDeferred.await() to airQualityDeferred.await()
+                }
             } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
+                // async/await sınırında kopyalanan iptal istisnası yerine özgün örneği koru.
+                throw cancellationCause.get() ?: e
             }
             val airQualityFailed = airQuality == null
             val lock = cacheLocks.computeIfAbsent(city.id) { Mutex() }

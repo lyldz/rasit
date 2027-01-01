@@ -27,9 +27,9 @@ import java.util.Locale
  * ve [Settings.forecastReadTimeoutMs] ile aynı değerler). `Settings` alan ikincil kurucu
  * profili doğrudan `Settings`'ten okur.
  *
- * Yalnız kendi sunucuda (CUSTOM) tahmin isteği; zaman aşımı, HTTP 5xx veya HTTP 429
- * (`Retry-After` ≤ 30 sn ise o kadar, değilse 1 sn; bekleme en fazla 30 sn) durumunda
- * bir kez tekrarlanır. Genel Open-Meteo'da otomatik tekrar yoktur.
+ * Yalnız kendi sunucuda (CUSTOM) tahmin ve şehir özeti istekleri; zaman aşımı, HTTP 5xx
+ * veya HTTP 429 (`Retry-After` ≤ 30 sn ise o kadar, değilse 1 sn; bekleme en fazla 30 sn)
+ * durumunda bir kez tekrarlanır. Genel Open-Meteo'da otomatik tekrar yoktur.
  */
 class OpenMeteoWeatherDataSource(
     forecastBaseUrl: String,
@@ -90,13 +90,7 @@ class OpenMeteoWeatherDataSource(
             if (cities.isEmpty()) return@withContext emptyList()
             val result = ArrayList<CitySummary?>(cities.size)
             for (chunk in cities.chunked(CitySummaryDataSource.MAX_BATCH_SIZE)) {
-                val body = try {
-                    http.get(buildCitySummariesUrl(chunk))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    throw mapTransportError(e)
-                }
+                val body = fetchWithRetry { http.get(buildCitySummariesUrl(chunk)) }
                 result += OpenMeteoParser.parseCitySummaries(body, now(), chunk.size)
             }
             result
@@ -107,13 +101,21 @@ class OpenMeteoWeatherDataSource(
      * CUSTOM sunucuda zaman aşımı / 5xx / 429 için tüm isteği bir kez daha dene.
      */
     private suspend fun fetchForecastBodyWithRetry(latitude: Double, longitude: Double): String {
+        return fetchWithRetry { fetchForecastBody(latitude, longitude) }
+    }
+
+    /**
+     * Yalnız kendi sunucuda zaman aşımı, HTTP 5xx veya HTTP 429 hatalarında tek seferlik
+     * yeniden dener; iptali korur ve taşıma hatalarını [mapTransportError] ile eşler.
+     */
+    private suspend fun <T> fetchWithRetry(block: suspend () -> T): T {
         return try {
             try {
-                fetchForecastBody(latitude, longitude)
+                block()
             } catch (e: Exception) {
                 if (isCustomServer && isRetryable(e)) {
                     retryWaiter(waitBeforeRetryMs(e))
-                    fetchForecastBody(latitude, longitude)
+                    block()
                 } else {
                     throw e
                 }
@@ -237,6 +239,7 @@ class OpenMeteoWeatherDataSource(
             append("&timezone=auto")
             append("&forecast_days=1")
             append("&wind_speed_unit=kmh")
+            append("&models=").append(model)
         }
     }
 

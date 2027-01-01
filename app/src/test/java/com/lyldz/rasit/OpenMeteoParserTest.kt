@@ -962,10 +962,16 @@ class OpenMeteoParserTest {
         assertTrue(url.contains("timezone=auto"))
         assertTrue(url.contains("forecast_days=1"))
         assertTrue(url.contains("wind_speed_unit=kmh"))
+        assertTrue(url.contains("&models=best_match"))
         // Özet isteği ağır geçmiş/minutely parametreleri taşımaz.
         assertFalse(url.contains("past_days"))
         assertFalse(url.contains("past_hours"))
         assertFalse(url.contains("minutely_15"))
         assertFalse(url.contains("hourly="))
+
+        val ecmwfSource = OpenMeteoWeatherDataSource(Settings(model = ForecastModel.ECMWF))
+        assertTrue(ecmwfSource.buildCitySummariesUrl(cities).contains("&models=ecmwf_ifs025"))
+        val iconSource = OpenMeteoWeatherDataSource(Settings(model = ForecastModel.ICON))
+        assertTrue(iconSource.buildCitySummariesUrl(cities).contains("&models=icon_global"))
     }
 }
