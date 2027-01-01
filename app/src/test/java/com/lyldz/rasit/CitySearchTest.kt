@@ -98,18 +98,19 @@ class CitySearchTest {
     @Test
     fun duplicateDistrictNames_haveUniqueIdsDistinctProvincesAndRegions() {
         val expected = mapOf(
-            "Gölbaşı" to setOf("Adıyaman", "Ankara"),
-            "Yenişehir" to setOf("Bursa", "Diyarbakır", "Mersin"),
-            "Edremit" to setOf("Balıkesir", "Van"),
-            "Ereğli" to setOf("Konya", "Zonguldak"),
-            "Yeşilyurt" to setOf("Malatya", "Tokat"),
-            "Kale" to setOf("Denizli", "Malatya"),
-            "Kemalpaşa" to setOf("Artvin", "İzmir"),
-            "Pazar" to setOf("Rize", "Tokat"),
-            "Pınarbaşı" to setOf("Kastamonu", "Kayseri"),
-            "Ortaköy" to setOf("Aksaray", "Çorum")
+            "Gölbaşı" to ("golbasi" to setOf("Adıyaman", "Ankara")),
+            "Yenişehir" to ("yenisehir" to setOf("Bursa", "Diyarbakır", "Mersin")),
+            "Edremit" to ("edremit" to setOf("Balıkesir", "Van")),
+            "Ereğli" to ("eregli" to setOf("Konya", "Zonguldak")),
+            "Yeşilyurt" to ("yesilyurt" to setOf("Malatya", "Tokat")),
+            "Kale" to ("kale" to setOf("Denizli", "Malatya")),
+            "Kemalpaşa" to ("kemalpasa" to setOf("Artvin", "İzmir")),
+            "Pazar" to ("pazar" to setOf("Rize", "Tokat")),
+            "Pınarbaşı" to ("pinarbasi" to setOf("Kastamonu", "Kayseri")),
+            "Ortaköy" to ("ortakoy" to setOf("Aksaray", "Çorum"))
         )
-        for ((name, provinces) in expected) {
+        for ((name, asciiAndProvinces) in expected) {
+            val (ascii, provinces) = asciiAndProvinces
             val matches = allCities.filter { it.name == name && !it.isProvince }
             assertEquals("$name ilçeleri: $matches", provinces, matches.map { it.province }.toSet())
             assertEquals("$name id'leri benzersiz olmalı", matches.size, matches.map { it.id }.distinct().size)
@@ -117,6 +118,42 @@ class CitySearchTest {
                 val saved = district.toSavedCity()
                 assertEquals("${district.province}, Türkiye", saved.region)
                 assertTrue(saved.region.contains(district.province))
+            }
+
+            for (query in listOf(name, ascii)) {
+                val results = CitySearch.search(allCities, query)
+                val exactMatches = results.take(provinces.size)
+                assertEquals("$query üst sonuç sayısı: $results", provinces.size, exactMatches.size)
+                assertTrue("$query üst sonuçları ilçe olmalı: $exactMatches", exactMatches.all { !it.isProvince })
+                assertTrue("$query üst sonuçları tam ad eşleşmeli: $exactMatches", exactMatches.all { it.name == name })
+                assertEquals(
+                    "$query üst sonuçları tüm illeri kapsamalı: $exactMatches",
+                    provinces,
+                    exactMatches.map { it.province }.toSet()
+                )
+                assertEquals(
+                    "$query üst sonuç id'leri benzersiz olmalı",
+                    exactMatches.size,
+                    exactMatches.map { it.id }.distinct().size
+                )
+                for (district in exactMatches) {
+                    assertEquals("${district.province}, Türkiye", district.toSavedCity().region)
+                }
+            }
+
+            for (province in provinces) {
+                val queries = listOf(
+                    "$name $province",
+                    "$ascii ${CitySearch.normalize(province)}"
+                )
+                for (query in queries) {
+                    val results = CitySearch.search(allCities, query)
+                    assertTrue("il adı eklenmiş arama boş döndü: $query", results.isNotEmpty())
+                    val first = results.first()
+                    assertEquals("İlçe ilk sırada olmalı: $query -> $first", name, first.name)
+                    assertEquals("İl eşleşmeli: $query -> $first", province, first.province)
+                    assertFalse("İlçe sonucu il olmamalı: $query -> $first", first.isProvince)
+                }
             }
         }
     }
