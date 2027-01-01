@@ -235,6 +235,7 @@ class HomeViewModelTest {
             assertEquals(2, deps.weather.calls.size)
             assertEquals("b", deps.weather.calls.last().city.id)
             assertEquals("B", deps.notifications.liveShows.last().cityName)
+            assertEquals("b", deps.notifications.liveShows.last().cityId)
             assertEquals(2, deps.widgets.updates.get())
 
             // Aynı id ve koordinat yalnızca ad değiştirirse yenileme yapılmaz, state güncellenir.
@@ -281,6 +282,7 @@ class HomeViewModelTest {
             advanceUntilIdle()
             assertEquals(1, deps.notifications.liveShows.size)
             assertEquals(10.0, deps.notifications.liveShows.single().forecast.current.temperatureC, 0.0)
+            assertEquals("a", deps.notifications.liveShows.single().cityId)
             assertEquals(0, deps.widgets.updates.get())
 
             // Başarısız yenileme widget/bildirim tetiklemez; önbellekteki veri korunur.

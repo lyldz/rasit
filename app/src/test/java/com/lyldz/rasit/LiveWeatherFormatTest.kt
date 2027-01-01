@@ -139,7 +139,7 @@ class LiveWeatherFormatTest {
         assertTrue(content.text.contains("En yüksek 18°"))
         assertTrue(content.text.contains("En düşük 8°"))
         assertTrue(content.text.contains("Yağış 15:00 · %70"))
-        assertTrue(content.text.contains("Yağışa 2 sa 30 dk"))
+        assertFalse(content.text.contains("Yağışa"))
     }
 
     @Test
@@ -156,6 +156,65 @@ class LiveWeatherFormatTest {
         assertNull(content.rainClock)
         assertNull(content.rainProbability)
         assertFalse(content.text.contains("Yağış "))
+    }
+
+    @Test
+    fun build_rainWithinSixtyMinutes_usesFixedClockInsteadOfCountdownWording() {
+        // 12:30'dan 35 dk sonra (13:05) yağış: kısa çip ve gövde sabit saati gösterir,
+        // donmaya açık "Yağışa 35 dk" ifadesi hiçbir yerde geçmez.
+        val minutely = listOf(minute(35, 0.8, 85, 61))
+        val content = LiveWeatherFormat.build(
+            forecast = forecast((0 until 12).map { hour(it) }, minutely = minutely),
+            cityName = "İstanbul",
+            settings = Settings(rainThresholdPercent = 50),
+            now = anchorNow
+        )
+        assertEquals("İstanbul · Parçalı bulutlu · Yağış 13:05", content.title)
+        assertEquals("13:05", content.rainClock)
+        assertEquals(35L, content.rainEtaMinutes)
+        assertEquals("13:05", content.shortCriticalText)
+        assertTrue(content.shortCriticalText.length <= 7)
+        assertEquals(LiveWeatherProgressMode.RAIN_COUNTDOWN, content.progressMode)
+        assertTrue(content.text.contains("Yağış 13:05 · %85"))
+        assertFalse(content.text.contains("Yağışa"))
+        assertFalse(content.text.contains("35 dk"))
+    }
+
+    @Test
+    fun build_pastMinutelyOrHourlyStartTimes_areNotReturnedAsUpcomingRain() {
+        // Saatlik yağış 12:00'de (cihaz saati 12:30): geçmiş başlangıç saati gösterilmez.
+        val pastHour = (0 until 12).map { i ->
+            if (i == 0) hour(i, prob = 90, mm = 2.0, code = 61) else hour(i)
+        }
+        val hourlyContent = LiveWeatherFormat.build(
+            forecast = forecast(pastHour),
+            cityName = "İstanbul",
+            settings = Settings(rainThresholdPercent = 50),
+            now = anchorNow
+        )
+        assertEquals("İstanbul · Parçalı bulutlu · Yağış yok", hourlyContent.title)
+        assertNull(hourlyContent.rainClock)
+        assertNull(hourlyContent.rainEtaMinutes)
+        assertNull(hourlyContent.rainProbability)
+        assertEquals("14°", hourlyContent.shortCriticalText)
+        assertEquals(LiveWeatherProgressMode.TEMPERATURE_RANGE, hourlyContent.progressMode)
+        assertFalse(hourlyContent.text.contains("Yağış"))
+        assertFalse(hourlyContent.text.contains("%"))
+
+        // 15 dakikalık yağış noktası 12:15'te (cihaz saati 12:30): geçmiş saat gizlenir.
+        val pastMinutely = listOf(minute(-15, 1.2, 95, 61))
+        val minutelyContent = LiveWeatherFormat.build(
+            forecast = forecast((0 until 12).map { hour(it) }, minutely = pastMinutely),
+            cityName = "İstanbul",
+            settings = Settings(rainThresholdPercent = 50),
+            now = anchorNow
+        )
+        assertEquals("İstanbul · Parçalı bulutlu · Yağış yok", minutelyContent.title)
+        assertNull(minutelyContent.rainClock)
+        assertNull(minutelyContent.rainEtaMinutes)
+        assertNull(minutelyContent.rainProbability)
+        assertFalse(minutelyContent.text.contains("12:15"))
+        assertFalse(minutelyContent.text.contains("Yağışa"))
     }
 
     @Test
@@ -251,7 +310,8 @@ class LiveWeatherFormatTest {
         assertEquals("İstanbul · Parçalı bulutlu · Yağış 13:00", codeContent.title)
         assertNull(codeContent.rainProbability)
         assertFalse(codeContent.text.contains("%"))
-        assertEquals("30 dk", codeContent.shortCriticalText)
+        assertEquals("13:00", codeContent.shortCriticalText)
+        assertFalse(codeContent.text.contains("Yağışa"))
 
         val dryFallback = (0 until 6).map { i ->
             if (i == 1) hour(i, prob = null, mm = 0.0, code = 3) else hour(i)
@@ -278,11 +338,11 @@ class LiveWeatherFormatTest {
             now = anchorNow
         )
         assertEquals("Ankara · Parçalı bulutlu · Yağış 13:00", content.title)
-        assertEquals("30 dk", content.shortCriticalText)
+        assertEquals("13:00", content.shortCriticalText)
         assertTrue(content.shortCriticalText.length <= 7)
         assertTrue(content.text.contains("Hissedilen 54°"))
         assertTrue(content.text.contains("Yağış 13:00 · %80"))
-        assertTrue(content.text.contains("Yağışa 30 dk"))
+        assertFalse(content.text.contains("Yağışa"))
     }
 
     // ------------------------------------------------------------------ Cihaz saati (P1-01)
@@ -297,9 +357,9 @@ class LiveWeatherFormatTest {
         assertEquals(15L, content.rainEtaMinutes)
         assertEquals(LiveWeatherProgressMode.RAIN_COUNTDOWN, content.progressMode)
         assertEquals(96, content.progress)
-        assertEquals("15 dk", content.shortCriticalText)
-        assertTrue(content.text.contains("Yağışa 15 dk"))
-        assertFalse(content.text.contains("Yağışa 30 dk"))
+        assertEquals("13:00", content.shortCriticalText)
+        assertTrue(content.text.contains("Yağış 13:00 · %70"))
+        assertFalse(content.text.contains("Yağışa"))
 
         // Minutely pencere de cihaz saatinden başlar: 12:30 noktası geçmiş, 12:45 ilk fırsat (5 dk).
         val minutely = listOf(
@@ -312,10 +372,11 @@ class LiveWeatherFormatTest {
         )
         assertEquals("İstanbul · Parçalı bulutlu · Yağış 12:45", minutelyContent.title)
         assertEquals(5L, minutelyContent.rainEtaMinutes)
+        assertEquals("12:45", minutelyContent.shortCriticalText)
         // 12:30 noktası (90%) geçmiş sayıldığı için kalan 12:45 noktasının gerçek olasılığı 80%.
         assertEquals(80, minutelyContent.rainProbability)
         assertTrue(minutelyContent.text.contains("Yağış 12:45 · %80"))
-        assertTrue(minutelyContent.text.contains("Yağışa 5 dk"))
+        assertFalse(minutelyContent.text.contains("Yağışa"))
     }
 
     @Test
@@ -330,7 +391,8 @@ class LiveWeatherFormatTest {
         assertEquals("İstanbul · Parçalı bulutlu · Yağış 12:30", content.title)
         assertEquals(0L, content.rainEtaMinutes)
         assertEquals(100, content.progress)
-        assertEquals("Şimdi", content.shortCriticalText)
+        assertEquals("12:30", content.shortCriticalText)
+        assertFalse(content.text.contains("Yağışa"))
         assertEquals(LiveWeatherProgressMode.RAIN_COUNTDOWN, content.progressMode)
     }
 

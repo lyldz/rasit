@@ -18,8 +18,9 @@ import com.lyldz.rasit.R
  * gizli `miui.focus.*` meta verisi yoktur):
  * - Android 16 (36.0): `Notification.ProgressStyle` + `setColorized(true)` + `android.requestPromotedOngoing` extra.
  * - Android 16 QPR / 17 (36.1+): `setRequestPromotedOngoing(true)` + `setColorized(false)`.
- * - Her iki yolda da `shortCriticalText` ≤ 7 karakterdir (ör. "14°", "20 dk", "1 sa"); detay `contentText`'tedir.
+ * - Her iki yolda da `shortCriticalText` ≤ 7 karakterdir (ör. "14°", "14:30"); detay `contentText`'tedir.
  * - `ProgressStyle` çubuğu yaklaşan yağışta geri sayımı, yağış yoksa gün içi sıcaklık konumunu gösterir.
+ * - Tıklama intenti hedef sekme (Ana Sayfa) ve varsa şehir kimliği extra'larını taşır.
  * API < 36 ve builder hatasında sessiz, sürekli, düşük öncelikli bildirime düşer.
  */
 object LiveWeatherNotification {
@@ -58,19 +59,33 @@ object LiveWeatherNotification {
         return Api36.canPromote(context)
     }
 
-    fun contentIntent(context: Context): PendingIntent = PendingIntent.getActivity(
-        context,
-        LIVE_NOTIFICATION_ID,
-        Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-        },
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    )
+    fun contentIntent(context: Context, cityId: String? = null): PendingIntent {
+        val destination = NotificationDeepLink.forLiveWeather(cityId)
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+            NotificationDeepLink.extrasFor(destination).forEach { (key, value) ->
+                putExtra(key, value)
+            }
+        }
+        return PendingIntent.getActivity(
+            context,
+            LIVE_NOTIFICATION_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
 
     @SuppressLint("MissingPermission") // Çağıran NotificationHelper.hasPermission/areNotificationsEnabled denetler.
-    fun show(context: Context, channelId: String, content: LiveWeatherContent) {
+    fun show(
+        context: Context,
+        channelId: String,
+        content: LiveWeatherContent,
+        cityId: String? = null
+    ) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        val intent = contentIntent(context)
+        val intent = contentIntent(context, cityId)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
             val live = runCatching { Api36.build(context, channelId, content, intent) }.getOrNull()
             if (live != null) {

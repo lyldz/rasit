@@ -19,7 +19,11 @@ import java.util.concurrent.TimeUnit
 
 /** İşçinin canlı bildirim için seçtiği eylem (saf karar; kolay test edilir). */
 internal sealed interface LiveWeatherUpdate {
-    data class Show(val forecast: Forecast, val cityName: String) : LiveWeatherUpdate
+    data class Show(
+        val forecast: Forecast,
+        val cityName: String,
+        val cityId: String
+    ) : LiveWeatherUpdate
 
     data object Cancel : LiveWeatherUpdate
 }
@@ -39,7 +43,11 @@ internal fun resolveLiveWeatherUpdate(
     if (!liveNotificationEnabled || city == null || cachedForecast == null) {
         return LiveWeatherUpdate.Cancel
     }
-    return LiveWeatherUpdate.Show(forecast = cachedForecast, cityName = city.name)
+    return LiveWeatherUpdate.Show(
+        forecast = cachedForecast,
+        cityName = city.name,
+        cityId = city.id
+    )
 }
 
 /**
@@ -102,7 +110,8 @@ class WeatherRefreshWorker(
                 is LiveWeatherUpdate.Show -> container.notificationHelper.showLiveWeather(
                     update.forecast,
                     update.cityName,
-                    settings
+                    settings,
+                    update.cityId
                 )
                 LiveWeatherUpdate.Cancel -> container.notificationHelper.cancelLiveWeather()
             }
