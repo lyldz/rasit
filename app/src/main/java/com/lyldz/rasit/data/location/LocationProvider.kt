@@ -31,6 +31,8 @@ internal object LocationProviderPolicy {
     const val LOCATION_TIMEOUT_MS = 10_000L
     const val MIN_PROVIDER_TIMEOUT_MS = 2_500L
     const val RECENT_LOCATION_MS = 5L * 60L * 1000L
+    const val GOOD_ACCURACY_METERS = 200f
+    private const val FUTURE_GRACE_MS = 60_000L
 
     /** Taze konum için denenecek sağlayıcı sırası: yüksek doğruluk önce. */
     val FRESH_PROVIDER_PRIORITY: List<String> = listOf(
@@ -54,7 +56,107 @@ internal object LocationProviderPolicy {
             .coerceAtLeast(MIN_PROVIDER_TIMEOUT_MS)
             .coerceAtMost(remainingMs)
     }
+
+    internal data class LastKnownCandidate(
+        val provider: String,
+        val timeMs: Long,
+        val accuracyMeters: Float?,
+        val latitude: Double,
+        val longitude: Double
+    )
+
+    /**
+     * Geçerli koordinatlı adaylar arasından en iyi son bilinen konumu seçer.
+     * Öncelik sırası: taze + iyi doğruluk → taze (zayıf/bilinmeyen doğruluk) →
+     * bayat + iyi doğruluk → bayat (zayıf/bilinmeyen doğruluk). Taze zayıf doğruluklu
+     * bir NETWORK sabitlemesi, 2 dk önceki 15 m GPS sabitlemesini asla geçemez.
+     */
+    fun selectBestLastKnown(
+        candidates: List<LastKnownCandidate>,
+        nowMs: Long
+    ): LastKnownCandidate? {
+        val normalized = candidates
+            .filter { Coordinates.isValid(it.latitude, it.longitude) }
+            .map { candidate ->
+                candidate.copy(accuracyMeters = candidate.accuracyMeters?.takeIf { accuracy ->
+                    accuracy.isFinite() && accuracy > 0f
+                })
+            }
+        return normalized.minWithOrNull(comparatorFor(nowMs))
+    }
+
+    /**
+     * Son bilinen konum, taze ve iyi doğrulukluysa ağ/uydu araması yapmadan hemen
+     * kullanılabilir. Aksi halde taze konum (FUSED → GPS → NETWORK) denenmelidir.
+     */
+    fun shouldUseLastKnownImmediately(candidate: LastKnownCandidate?, nowMs: Long): Boolean {
+        if (candidate == null) return false
+        if (!Coordinates.isValid(candidate.latitude, candidate.longitude)) return false
+        if (!isRecent(candidate.timeMs, nowMs)) return false
+        val accuracy = candidate.accuracyMeters ?: return false
+        return accuracy.isFinite() && accuracy > 0f && accuracy <= GOOD_ACCURACY_METERS
+    }
+
+    /**
+     * Taze konum ile son bilinen konumu aynı doğruluk/tazelik kurallarıyla yarıştırır;
+     * böylece yeni ama düşük doğruluklu bir ağ konumu daha iyi bir son bilinen konumu ezmez.
+     */
+    fun selectFallbackLocation(
+        fresh: LastKnownCandidate?,
+        lastKnown: LastKnownCandidate?,
+        nowMs: Long
+    ): LastKnownCandidate? = selectBestLastKnown(listOfNotNull(fresh, lastKnown), nowMs)
+
+    private fun isRecent(timeMs: Long, nowMs: Long): Boolean {
+        val ageMs = nowMs - timeMs
+        val overflowed = ((nowMs xor timeMs) and (nowMs xor ageMs)) < 0L
+        return !overflowed && ageMs in -FUTURE_GRACE_MS..RECENT_LOCATION_MS
+    }
+
+    private fun tier(candidate: LastKnownCandidate, nowMs: Long): Int {
+        val recent = isRecent(candidate.timeMs, nowMs)
+        val goodAccuracy = candidate.accuracyMeters?.let { accuracy ->
+            accuracy.isFinite() && accuracy > 0f && accuracy <= GOOD_ACCURACY_METERS
+        } == true
+        return when {
+            recent && goodAccuracy -> 0
+            recent -> 1
+            goodAccuracy -> 2
+            else -> 3
+        }
+    }
+
+    private fun comparatorFor(nowMs: Long): Comparator<LastKnownCandidate> =
+        Comparator { a, b ->
+            val tierA = tier(a, nowMs)
+            val tierB = tier(b, nowMs)
+            if (tierA != tierB) return@Comparator tierA.compareTo(tierB)
+            // Taze zayıf/bilinmeyen doğrulukta önce bilinen doğruluk (küçük olan) tercih edilir.
+            if (tierA == 1) {
+                val accuracyDiff = compareAccuracy(a.accuracyMeters, b.accuracyMeters)
+                if (accuracyDiff != 0) return@Comparator accuracyDiff
+            }
+            val timeDiff = b.timeMs.compareTo(a.timeMs)
+            if (timeDiff != 0) return@Comparator timeDiff
+            if (tierA != 1) {
+                val accuracyDiff = compareAccuracy(a.accuracyMeters, b.accuracyMeters)
+                if (accuracyDiff != 0) return@Comparator accuracyDiff
+            }
+            priorityIndex(a.provider).compareTo(priorityIndex(b.provider))
+        }
+
+    private fun compareAccuracy(a: Float?, b: Float?): Int = when {
+        a == null && b == null -> 0
+        a == null -> 1
+        b == null -> -1
+        else -> a.compareTo(b)
+    }
+
+    private fun priorityIndex(provider: String): Int =
+        LAST_KNOWN_PROVIDER_PRIORITY.indexOf(provider).let { if (it >= 0) it else Int.MAX_VALUE }
 }
+
+internal typealias LastKnownCandidate = LocationProviderPolicy.LastKnownCandidate
 
 /** Konum sağlayıcı sınırı; testlerde sahte uygulama ile değiştirilebilir. */
 interface LocationProvider {
@@ -79,25 +181,48 @@ class AndroidLocationProvider(private val context: Context) : LocationProvider {
         }
         if (enabledProviders.isEmpty()) return@withContext null
 
-        val lastKnown = LocationProviderPolicy.LAST_KNOWN_PROVIDER_PRIORITY
+        val nowMs = System.currentTimeMillis()
+        val lastKnownCandidates = LocationProviderPolicy.LAST_KNOWN_PROVIDER_PRIORITY
             .filter { provider -> runCatching { manager.isProviderEnabled(provider) }.getOrDefault(false) }
-            .mapNotNull { provider -> runCatching { manager.getLastKnownLocation(provider) }.getOrNull() }
-            .maxByOrNull { it.time }
+            .mapNotNull { provider ->
+                runCatching { manager.getLastKnownLocation(provider) }
+                    .getOrNull()
+                    ?.toLastKnownCandidate(provider)
+            }
+        val bestLastKnown = LocationProviderPolicy.selectBestLastKnown(lastKnownCandidates, nowMs)
 
-        if (lastKnown != null &&
-            System.currentTimeMillis() - lastKnown.time <= LocationProviderPolicy.RECENT_LOCATION_MS
+        if (bestLastKnown != null &&
+            LocationProviderPolicy.shouldUseLastKnownImmediately(bestLastKnown, nowMs)
         ) {
-            lastKnown.toGeoPointOrNull()?.let { return@withContext it }
+            return@withContext GeoPoint(bestLastKnown.latitude, bestLastKnown.longitude)
         }
 
         // FUSED → GPS → NETWORK sırayla, toplam süre bütçesi içinde; geçersiz taze konum
         // (NaN vb.) geçerli son bilinen konumu gölgelemez (N5).
         val fresh = fetchFreshLocation(manager, enabledProviders)
-        return@withContext fresh?.toGeoPointOrNull() ?: lastKnown?.toGeoPointOrNull()
+        val selected = LocationProviderPolicy.selectFallbackLocation(
+            fresh = fresh,
+            lastKnown = bestLastKnown,
+            nowMs = System.currentTimeMillis()
+        )
+        selected?.let { GeoPoint(it.latitude, it.longitude) }
     }
 
-    private fun Location.toGeoPointOrNull(): GeoPoint? =
-        if (Coordinates.isValid(latitude, longitude)) GeoPoint(latitude, longitude) else null
+    private fun Location.toLastKnownCandidate(provider: String): LastKnownCandidate? {
+        if (!Coordinates.isValid(latitude, longitude)) return null
+        val normalizedAccuracy = if (hasAccuracy() && accuracy.isFinite() && accuracy > 0f) {
+            accuracy
+        } else {
+            null
+        }
+        return LastKnownCandidate(
+            provider = provider,
+            timeMs = time,
+            accuracyMeters = normalizedAccuracy,
+            latitude = latitude,
+            longitude = longitude
+        )
+    }
 
     /**
      * Sağlayıcıları öncelik sırasıyla dener; her biri kalan süreden payına düşeni alır.
@@ -107,7 +232,7 @@ class AndroidLocationProvider(private val context: Context) : LocationProvider {
     private suspend fun fetchFreshLocation(
         manager: LocationManager,
         providers: List<String>
-    ): Location? {
+    ): LastKnownCandidate? {
         val deadline = SystemClock.elapsedRealtime() + LocationProviderPolicy.LOCATION_TIMEOUT_MS
         for ((index, provider) in providers.withIndex()) {
             val remaining = deadline - SystemClock.elapsedRealtime()
@@ -118,7 +243,7 @@ class AndroidLocationProvider(private val context: Context) : LocationProvider {
             )
             if (slice <= 0L) break
             val location = fetchFreshLocation(manager, provider, slice)
-            if (location?.toGeoPointOrNull() != null) return location
+            location?.toLastKnownCandidate(provider)?.let { return it }
         }
         return null
     }

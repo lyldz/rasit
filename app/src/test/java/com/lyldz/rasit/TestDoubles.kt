@@ -471,7 +471,8 @@ fun TestContainer.homeViewModel(): HomeViewModel = HomeViewModel(
     notificationHelper = notifications,
     widgetUpdater = widgets,
     locationProvider = location,
-    cityCatalog = catalog
+    cityCatalog = catalog,
+    weatherCacheStore = cacheStore
 )
 
 fun TestContainer.radarViewModel(): RadarViewModel = RadarViewModel(

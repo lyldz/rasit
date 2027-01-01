@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.lyldz.rasit.alerts.NotificationHelper
 import com.lyldz.rasit.alerts.RainSignal
 import com.lyldz.rasit.data.cache.CacheFreshness
+import com.lyldz.rasit.data.cache.WeatherCacheStore
 import com.lyldz.rasit.data.cities.CityCatalog
 import com.lyldz.rasit.data.local.CityRepository
 import com.lyldz.rasit.data.local.SettingsRepository
@@ -59,7 +60,9 @@ class HomeViewModel(
      * Canlı saat kaynağı; yalnız testlerde sanal zaman enjekte etmek için verilir.
      * `null` (üretim) → 60 sn'de bir `System.currentTimeMillis()` tikleyen coroutine.
      */
-    clockTicker: Flow<Long>? = null
+    clockTicker: Flow<Long>? = null,
+    /** GPS şehir kimliği değiştiğinde eski kaydın diskten temizlenmesi için opsiyonel depo. */
+    private val weatherCacheStore: WeatherCacheStore? = null
 ) : ViewModel() {
 
     val settings: StateFlow<Settings> = settingsRepository.settings
@@ -369,14 +372,38 @@ class HomeViewModel(
                     )
                     val selectGps = cities.value.map { it.id }.toSet() == cityIdsAtStart &&
                         selectedCityId.value == selectedIdAtStart
+                    val obsoleteGpsIds = try {
+                        cityRepository.cities.first()
+                            .filter { it.isGps && it.id != gpsCity.id }
+                            .map { it.id }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        cities.value
+                            .filter { it.isGps && it.id != gpsCity.id }
+                            .map { it.id }
+                    }
                     try {
                         cityRepository.updateGpsCity(gpsCity, select = selectGps)
-                        _message.value = "Konum güncellendi."
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
                         _message.value = "Konum güncellenemedi."
+                        return@launch
                     }
+                    if (obsoleteGpsIds.isNotEmpty()) {
+                        _cityCaches.update { it - obsoleteGpsIds.toSet() }
+                        for (oldId in obsoleteGpsIds) {
+                            try {
+                                weatherCacheStore?.remove(oldId)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                // GPS şehri zaten güncellendi; önbellek temizliği hatası mesajı bozmasın.
+                            }
+                        }
+                    }
+                    _message.value = "Konum güncellendi."
                 }
             } finally {
                 _locationBusy.value = false
@@ -403,6 +430,7 @@ class HomeViewModelFactory(private val container: AppContainer) : ViewModelProvi
         notificationHelper = container.notificationHelper,
         widgetUpdater = container.widgetUpdater,
         locationProvider = container.locationProvider,
-        cityCatalog = container.cityCatalog
+        cityCatalog = container.cityCatalog,
+        weatherCacheStore = container.weatherCacheStore
     ) as T
 }
