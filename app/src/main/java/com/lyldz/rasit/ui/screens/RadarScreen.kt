@@ -95,6 +95,7 @@ import org.maplibre.android.maps.Style
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.RasterLayer
+import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.RasterSource
 import org.maplibre.android.style.sources.TileSet
 import java.util.concurrent.atomic.AtomicBoolean
@@ -104,7 +105,7 @@ private const val STYLE_LOAD_TIMEOUT_MS = 15_000L
 private const val MAP_READY_TIMEOUT_MS = 15_000L
 private const val PLAYBACK_STEP_MS = 650L
 private const val RELATIVE_TIME_TICK_MS = 30_000L
-private const val PANEL_MAX_HEIGHT_FRACTION = 0.68f
+private const val PANEL_MAX_HEIGHT_FRACTION = 0.5f
 
 @Composable
 fun RadarScreen(
@@ -179,147 +180,149 @@ fun RadarScreen(
         loadedOnce = state.loadedOnce
     )
 
-    Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Yağış Radarı",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = palette.text
-                )
-                Text(
-                    text = "Son 2 saat · ${tileSource.colorSchemeName} · Maks zoom ${tileSource.maxZoom}",
-                    style = MaterialTheme.typography.labelMedium.tnum(),
-                    color = palette.muted
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            IconActionButton(
-                kind = LineIconKind.REFRESH,
-                contentDescription = "Radarı yenile",
-                onClick = { if (mapError != null) retryMapAndData() else retryData() },
-                enabled = !state.isLoading
-            )
-        }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+        val panelMaxHeight = maxHeight * PANEL_MAX_HEIGHT_FRACTION
 
-        // Geçmiş radar zaman çizelgesinden ayrı, kısa Open-Meteo tahmin bağlam satırı.
-        // Veri yoksa veya sinyal bayatsa hiç gösterilmez.
-        if (rainContext != null) {
-            Text(
-                text = rainContext,
-                style = MaterialTheme.typography.labelMedium.tnum(),
-                color = palette.muted,
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 20.dp, bottom = 8.dp)
-            )
-        }
-
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth().weight(1f)) {
-            val panelMaxHeight = maxHeight * PANEL_MAX_HEIGHT_FRACTION
-
-            // MapView yalnızca harita hatasından sonra "Tekrar dene" ile (mapAttempt)
-            // yeniden kurulur. Kare seçimi/yenileme yalnızca stil katmanlarını günceller.
-            key(mapAttempt) {
-                RadarMap(
-                    frames = state.frames,
-                    selectedIndex = state.selectedIndex,
-                    city = city,
-                    tileSource = tileSource,
-                    darkTheme = palette.isDark,
-                    reducedMotion = reducedMotion,
-                    focusRequest = focusRequest,
-                    tileRetryRequest = tileRetryRequest,
-                    onError = { error -> mapError = error },
-                    onTileError = { tileError = true },
-                    modifier = Modifier.fillMaxSize()
+                    .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Yağış Radarı",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = palette.text
+                    )
+                    Text(
+                        text = "Son 2 saat · ${tileSource.colorSchemeName} · Maks zoom ${tileSource.maxZoom}",
+                        style = MaterialTheme.typography.labelMedium.tnum(),
+                        color = palette.muted
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                IconActionButton(
+                    kind = LineIconKind.REFRESH,
+                    contentDescription = "Radarı yenile",
+                    onClick = { if (mapError != null) retryMapAndData() else retryData() },
+                    enabled = !state.isLoading
                 )
             }
 
-            when (overlay) {
-                RadarOverlay.LOADING -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize().background(palette.background),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        LoadingState(
-                            message = "Radar görüntüleri yükleniyor",
-                            modifier = Modifier.verticalScroll(rememberScrollState())
-                        )
-                    }
-                }
-                RadarOverlay.MAP_ERROR -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize().background(palette.background),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        ErrorState(
-                            error = mapError ?: WeatherError.MapLoad,
-                            onRetry = retryMapAndData,
-                            title = RadarUiPolicy.mapErrorTitle(mapError),
-                            modifier = Modifier.verticalScroll(rememberScrollState())
-                        )
-                    }
-                }
-                RadarOverlay.API_ERROR -> {
-                    val apiUi = errorUi ?: RadarError.Network.toUi(nowEpochMs)
-                    Box(
-                        modifier = Modifier.fillMaxSize().background(palette.background),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        ErrorState(
-                            error = state.error ?: WeatherError.Network,
-                            onRetry = retryData,
-                            title = apiUi.title,
-                            message = apiUi.message,
-                            modifier = Modifier.verticalScroll(rememberScrollState())
-                        )
-                    }
-                }
-                RadarOverlay.EMPTY -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize().background(palette.background),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        EmptyState(
-                            title = "Radar karesi bulunamadı",
-                            message = "Şu an gösterilecek radar karesi yok. Daha sonra tekrar deneyin.",
-                            actionText = errorUi?.actionLabel ?: "Tekrar dene",
-                            onAction = retryData,
-                            modifier = Modifier.verticalScroll(rememberScrollState())
-                        )
-                    }
-                }
-                RadarOverlay.NONE -> Unit
+            // Geçmiş radar zaman çizelgesinden ayrı, kısa Open-Meteo tahmin bağlam satırı.
+            // Veri yoksa veya sinyal bayatsa hiç gösterilmez.
+            if (rainContext != null) {
+                Text(
+                    text = rainContext,
+                    style = MaterialTheme.typography.labelMedium.tnum(),
+                    color = palette.muted,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, bottom = 8.dp)
+                )
             }
 
-            if (focusTarget != null && overlay == RadarOverlay.NONE) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(12.dp)
-                        .clip(CircleShape)
-                        .background(palette.surface)
-                        .border(1.dp, palette.border, CircleShape)
-                ) {
-                    IconActionButton(
-                        kind = LineIconKind.LOCATION,
-                        contentDescription = RadarPlaybackPolicy.FOCUS_LOCATION_DESCRIPTION,
-                        onClick = { focusRequest += 1 },
-                        tint = palette.accent
+            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                // MapView yalnızca harita hatasından sonra "Tekrar dene" ile (mapAttempt)
+                // yeniden kurulur. Kare seçimi/yenileme yalnızca stil katmanlarını günceller.
+                key(mapAttempt) {
+                    RadarMap(
+                        frames = state.frames,
+                        selectedIndex = state.selectedIndex,
+                        city = city,
+                        tileSource = tileSource,
+                        darkTheme = palette.isDark,
+                        reducedMotion = reducedMotion,
+                        focusRequest = focusRequest,
+                        tileRetryRequest = tileRetryRequest,
+                        onError = { error -> mapError = error },
+                        onTileError = { tileError = true },
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
+
+                when (overlay) {
+                    RadarOverlay.LOADING -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(palette.background),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            LoadingState(
+                                message = "Radar görüntüleri yükleniyor",
+                                modifier = Modifier.verticalScroll(rememberScrollState())
+                            )
+                        }
+                    }
+                    RadarOverlay.MAP_ERROR -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(palette.background),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ErrorState(
+                                error = mapError ?: WeatherError.MapLoad,
+                                onRetry = retryMapAndData,
+                                title = RadarUiPolicy.mapErrorTitle(mapError),
+                                modifier = Modifier.verticalScroll(rememberScrollState())
+                            )
+                        }
+                    }
+                    RadarOverlay.API_ERROR -> {
+                        val apiUi = errorUi ?: RadarError.Network.toUi(nowEpochMs)
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(palette.background),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            ErrorState(
+                                error = state.error ?: WeatherError.Network,
+                                onRetry = retryData,
+                                title = apiUi.title,
+                                message = apiUi.message,
+                                modifier = Modifier.verticalScroll(rememberScrollState())
+                            )
+                        }
+                    }
+                    RadarOverlay.EMPTY -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize().background(palette.background),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            EmptyState(
+                                title = "Radar karesi bulunamadı",
+                                message = "Şu an gösterilecek radar karesi yok. Daha sonra tekrar deneyin.",
+                                actionText = errorUi?.actionLabel ?: "Tekrar dene",
+                                onAction = retryData,
+                                modifier = Modifier.verticalScroll(rememberScrollState())
+                            )
+                        }
+                    }
+                    RadarOverlay.NONE -> Unit
+                }
+
+                if (focusTarget != null && overlay == RadarOverlay.NONE) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(12.dp)
+                            .clip(CircleShape)
+                            .background(palette.surface)
+                            .border(1.dp, palette.border, CircleShape)
+                    ) {
+                        IconActionButton(
+                            kind = LineIconKind.LOCATION,
+                            contentDescription = RadarPlaybackPolicy.FOCUS_LOCATION_DESCRIPTION,
+                            onClick = { focusRequest += 1 },
+                            tint = palette.accent
+                        )
+                    }
+                }
             }
 
+            // Alt kontrol paneli haritanın üstüne binmez; harita görünür alanını ortalar.
             if (state.frames.isNotEmpty() && overlay != RadarOverlay.MAP_ERROR) {
                 Column(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .heightIn(max = panelMaxHeight)
                         .background(palette.background)
@@ -796,10 +799,12 @@ private fun RadarMap(
                     if (disposed.get() || mapView.isDestroyed) return@post
                     map = readyMap
                     runCatching {
-                        readyMap.setMinZoomPreference(2.0)
-                        readyMap.setMaxZoomPreference(tileSource.maxZoom.toDouble())
+                        readyMap.setMinZoomPreference(RadarPlaybackPolicy.MIN_MAP_ZOOM)
+                        readyMap.setMaxZoomPreference(RadarPlaybackPolicy.MAX_MAP_ZOOM)
                         readyMap.uiSettings.apply {
-                            setAttributionEnabled(true)
+                            // Tam atıf metni alt panelde gösterilir; harita üstündeki
+                            // ikinci atıf rozeti panel/kenar tarafından kapanmasın.
+                            setAttributionEnabled(false)
                             setLogoEnabled(false)
                             setCompassEnabled(false)
                             setRotateGesturesEnabled(false)
@@ -878,7 +883,7 @@ private fun RadarMap(
     LaunchedEffect(readyMap, city?.id, targetLat, targetLon) {
         val mapInstance = readyMap ?: return@LaunchedEffect
         if (disposed.get()) return@LaunchedEffect
-        val zoom = if (initialTarget == null) 5.0 else 6.0
+        val zoom = if (initialTarget == null) 5.0 else RadarPlaybackPolicy.FOCUS_ZOOM
         runCatching {
             mapInstance.cameraPosition = CameraPosition.Builder()
                 .target(LatLng(targetLat, targetLon))
@@ -937,6 +942,11 @@ private class RadarStyleLayers {
         } else {
             attachedIds = emptyList()
         }
+        val labelLayerId = firstLabelLayerId(
+            style.layers.map { layer ->
+                RadarStyleLayerInfo(id = layer.id, isLabel = layer is SymbolLayer)
+            }
+        )
         frames.forEachIndexed { index, frame ->
             val tileSet = TileSet("rasit-radar-tiles-$index", tileSource.tileUrlTemplate(frame)).apply {
                 attribution = tileSource.attribution
@@ -951,7 +961,11 @@ private class RadarStyleLayers {
                 PropertyFactory.rasterFadeDuration(0f),
                 PropertyFactory.visibility(if (index == selectedIndex) Property.VISIBLE else Property.NONE)
             )
-            style.addLayer(layer)
+            if (labelLayerId != null) {
+                style.addLayerBelow(layer, labelLayerId)
+            } else {
+                style.addLayer(layer)
+            }
         }
         attachedStyle = style
         attachedIds = idsOf(frames)
@@ -982,3 +996,13 @@ private class RadarStyleLayers {
         attachedIds = emptyList()
     }
 }
+
+/** Stildeki katmanları etiket katmanı olup olmadığıyla temsil eden saf yardımcı model. */
+internal data class RadarStyleLayerInfo(val id: String?, val isLabel: Boolean)
+
+/**
+ * İlk etiket (`SymbolLayer`) katmanının kimliğini döner; yoksa `null` (güvenli fallback).
+ * Yağış raster katmanları bu etiket katmanının altına eklenir.
+ */
+internal fun firstLabelLayerId(layers: List<RadarStyleLayerInfo>): String? =
+    layers.firstOrNull { it.isLabel }?.id

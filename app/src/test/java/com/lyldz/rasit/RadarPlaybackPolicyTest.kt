@@ -9,6 +9,8 @@ import com.lyldz.rasit.radar.RadarSourceIds
 import com.lyldz.rasit.radar.RadarTileErrorPolicy
 import com.lyldz.rasit.radar.RadarTileEvent
 import com.lyldz.rasit.radar.RadarUiPolicy
+import com.lyldz.rasit.ui.screens.RadarStyleLayerInfo
+import com.lyldz.rasit.ui.screens.firstLabelLayerId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -121,6 +123,33 @@ class RadarPlaybackPolicyTest {
         assertNotNull(target)
         assertEquals(41.01, target!!.latitude, 0.0)
         assertEquals(28.97, target.longitude, 0.0)
+    }
+
+    // ------------------------------------------------------------------ harita zoom / overzoom
+
+    @Test
+    fun mapZoomPolicy_usesDistrictFocusAndAllowsOverzoomWithoutRequestingTilesAboveSeven() {
+        assertEquals(8.5, RadarPlaybackPolicy.FOCUS_ZOOM, 0.0)
+        assertEquals(2.0, RadarPlaybackPolicy.MIN_MAP_ZOOM, 0.0)
+        assertEquals(13.0, RadarPlaybackPolicy.MAX_MAP_ZOOM, 0.0)
+        assertTrue(RadarPlaybackPolicy.FOCUS_ZOOM > 7.0)
+        assertTrue(RadarPlaybackPolicy.MAX_MAP_ZOOM > RadarPlaybackPolicy.FOCUS_ZOOM)
+    }
+
+    @Test
+    fun firstLabelLayerId_selectsFirstSymbolLayerOrFallsBackSafely() {
+        val layers = listOf(
+            RadarStyleLayerInfo(id = "background", isLabel = false),
+            RadarStyleLayerInfo(id = "water", isLabel = false),
+            RadarStyleLayerInfo(id = "road_one_way_arrow", isLabel = true),
+            RadarStyleLayerInfo(id = "place_city", isLabel = true)
+        )
+        assertEquals("road_one_way_arrow", firstLabelLayerId(layers))
+
+        // SymbolLayer yoksa addLayer fallback'i için null döner.
+        assertNull(firstLabelLayerId(listOf(RadarStyleLayerInfo(id = "water", isLabel = false))))
+        assertNull(firstLabelLayerId(emptyList()))
+        assertNull(firstLabelLayerId(listOf(RadarStyleLayerInfo(id = null, isLabel = true))))
     }
 
     // ------------------------------------------------------------------ MapLibre karo hata sınıflandırma

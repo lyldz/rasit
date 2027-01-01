@@ -14,7 +14,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * RainViewer kamu harita API'si üzerinden son 2 saatlik yağış karelerini sağlar.
- * Renk şeması 2 = Universal Blue, en yüksek zoom 7. Kişisel kullanım içindir.
+ * Renk şeması 2 = Universal Blue, 512 px karolar, en yüksek zoom 7. Kişisel kullanım içindir.
  *
  * RainViewer geçiş notlarına göre `nowcast` (gelecek kareler) kaldırıldığı için
  * yalnızca `radar.past` kareleri kullanılır. Manifest isteği kısa ve sınırlı bir
@@ -27,7 +27,7 @@ class RainViewerRadarSource(
     private val http: HttpJsonClient = HttpJsonClient(),
     override val maxZoom: Int = MAX_ZOOM,
     private val colorScheme: Int = UNIVERSAL_BLUE,
-    private val tileSize: Int = 256,
+    private val tileSize: Int = DEFAULT_TILE_SIZE,
     private val options: String = "1_1",
     private val maxAttempts: Int = DEFAULT_MAX_ATTEMPTS,
     private val initialBackoffMs: Long = DEFAULT_INITIAL_BACKOFF_MS,
@@ -143,10 +143,11 @@ class RainViewerRadarSource(
 
     companion object {
         const val DEFAULT_ENDPOINT = "https://api.rainviewer.com/public/weather-maps.json"
-        const val PUBLIC_STYLE_URL = "https://tiles.openfreemap.org/styles/positron"
-        const val DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/dark"
+        const val PUBLIC_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
+        const val DARK_STYLE_URL = "https://tiles.openfreemap.org/styles/fiord"
         const val UNIVERSAL_BLUE = 2
         const val MAX_ZOOM = 7
+        const val DEFAULT_TILE_SIZE = 512
 
         /** Manifest için kısa, sınırlı geri çekilme varsayılanları. */
         const val DEFAULT_MAX_ATTEMPTS = 3

@@ -113,10 +113,22 @@ class RainViewerRadarSourceTest {
             assertEquals(listOf(generated - 600, generated - 300), frames.map { it.timeSeconds })
             assertTrue(frames.all { it.maxZoom == 7 })
             assertTrue(frames.all { it.color == 2 })
+            assertTrue(frames.all { it.size == 512 })
             assertEquals(7, source.maxZoom)
+            assertEquals(7, RainViewerRadarSource.MAX_ZOOM)
+            assertEquals(2, RainViewerRadarSource.UNIVERSAL_BLUE)
+            assertEquals(512, RainViewerRadarSource.DEFAULT_TILE_SIZE)
+            assertEquals(
+                "https://tiles.openfreemap.org/styles/liberty",
+                RainViewerRadarSource.PUBLIC_STYLE_URL
+            )
+            assertEquals(
+                "https://tiles.openfreemap.org/styles/fiord",
+                RainViewerRadarSource.DARK_STYLE_URL
+            )
             assertTrue(sleeps.isEmpty())
             assertEquals(
-                "https://tilecache.rainviewer.com/v2/radar/t${generated - 300}/256/{z}/{x}/{y}/2/1_1.png",
+                "https://tilecache.rainviewer.com/v2/radar/t${generated - 300}/512/{z}/{x}/{y}/2/1_1.png",
                 source.tileUrlTemplate(frames.last())
             )
         } finally {
