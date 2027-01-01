@@ -247,19 +247,12 @@ jobs:
           body: |
             ## Rasıt ${{ github.ref_name }}
 
-            **Sakin bir gökyüzü okuması — karşılama, "şimdi ne olacak?" şeridi ve çoklu şehir.**
-
-            ### Öne çıkanlar
-            - **İlk açılış karşılaması:** Uygulama içinde çizilmiş illüstrasyonlarla 4 sayfalık tanıtım; **konum, bildirim ve pil** izinleri gerekçeleriyle istenir, istenmezse atlanabilir. Ayarlar → **Tanıtımı yeniden gör**.
-            - **"Şimdi ne olacak?" şeridi:** Hero altında 15 dakikalık yağış, fırtına, don/kırağı, yüksek UV, kötü hava kalitesi veya belirgin polen uyarısı; dokununca Radar, hava kalitesi, UV detayı veya uyarı listesi açılır. Veri yoksa görünmez.
-            - **Yeni ana ekran düzeni:** Şimdi → önümüzdeki 2 saat → 24 saat → 10 gün; saatlik tahmin ilk ekranda, metrikler ve gün ışığı yayı altında. Hero %200 yazı tipinde de taşmaz.
-            - **Hava kalitesi ve polen kartı:** Kompakt AQI + baskın polen özeti; dokununca kirletici/polen kırılımı, veri zamanı ve kaynak atfı içeren detay sayfası.
-            - **Çoklu şehir:** Kayıtlı şehirler arasında yatay kaydırma + nokta göstergesi; Şehirler ekranında sıcaklık, ikon ve gün içi en düşük/en yüksek değerler tek batch sorgusuyla.
-            - **Düne göre:** Günlük tahminde "Düne göre 3° daha sıcak" / "Dünle aynı" karşılaştırması.
-            - **Kendi Sunucu:** "Kendi Sunucu" kartı, **Bağlantıyı test et** (Tailscale/DNS/TLS/HTTP + gecikme), soğuk başlatmaya dayanıklı 120 sn zaman aşımı + otomatik bir kez yeniden deneme, "Sunucu ısınıyor" durumu, yabancı şehir aramasında genel Open-Meteo fallback'i (kapatılabilir).
-            - **Daha hafif ve hızlı:** `past_hours` kaynaklı şişkin istek kaldırıldı (`past_days=1`): kendi sunucuda istek ~397 KB → ~50 KB, sıcak yanıt ~2,4 sn → ~0,24 sn.
-            - **Tutarlılık düzeltmeleri:** Canlı bildirimde eski şehir/geçmiş geri sayım, AQI hatasında önceki değerin korunması, bildirimlerin ortak sinyalden üretilmesi, şehir bazlı uyarı imzası, 429/timeout ayrımı, %200 font ve TalkBack iyileştirmeleri.
-            - **Lisans ve gizlilik:** MIT (`LICENSE`); reklam yok, hesap yok, izleyici yok — ayrıntılar `PRIVACY.md`.
+            ### Bu sürümde
+            - **Radar (`#32`, PR #41):** Harita stili, zoom/overzoom, etiket katman sırası ve alt panel yerleşimi düzeltmeleri.
+            - **Bildirimler (`#37`, PR #39):** Bildirim derin bağlantı yönlendirmesi ve canlı bildirimde bayat geri sayım yerine sabit yağış saati.
+            - **Veri katmanı (`#36`, PR #42):** Şehir özetlerinde seçili model parametresi, kendi sunucuda tek seferlik retry ve paralel forecast/AQI çekimi.
+            - **Konum ve önbellek (`#38`, PR #43):** Doğruluk puanlı `lastKnown` seçimi (1500 m ağ konumu 15 m GPS'i ezmez), düşük doğrulukta taze konum aramasının atlanmaması ve GPS kimliği değişiminde yetim önbellek temizliği.
+            - **Çevrimdışı Türkiye veri seti (`#35`, PR #40):** 81 il ve 973 ilçenin tamamı (1054 kayıt), korunan mevcut ID'ler ve güncellenmiş koordinatlar.
 
             ### Sürüm ve yükseltme
             - `v0.1.2` ve sonrası imzalı sürümlerden uygulama içi güncelleyiciyle veya APK indirilerek güncellenebilir.
