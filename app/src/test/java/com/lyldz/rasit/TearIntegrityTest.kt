@@ -49,6 +49,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -572,6 +573,24 @@ class TearIntegrityTest {
         val cached = repository.loadCached("c1")
         assertEquals(2.0, cached!!.forecast.current.temperatureC, 0.0)
         assertEquals(setOf(1, 2), outcomes.keys)
+    }
+
+    @Test
+    fun dataStoreWeatherCacheStore_saveLoadRemoveRoundTripKeepsLegacyKeyFormat() = runBlocking {
+        val dataStore = InMemoryPrefsDataStore()
+        val store = DataStoreWeatherCacheStore(dataStore)
+        val cached = sampleCached()
+
+        assertNull(store.load("tr:34"))
+        store.save("tr:34", cached)
+        assertEquals(cached, store.load("tr:34"))
+        // Eski sürümle aynı sanitize anahtarı (`weather_tr_34`) geriye uyumlu kalır.
+        assertNotNull(dataStore.data.first()[stringPreferencesKey("weather_tr_34")])
+
+        store.remove("tr:34")
+        assertNull(store.load("tr:34"))
+        // Olmayan anahtarı kaldırmak hata vermez.
+        store.remove("tr:34")
     }
 
     @Test

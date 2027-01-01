@@ -680,6 +680,34 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun useCurrentLocation_whenGpsCityIdChanges_removesObsoleteGpsCacheAndMemoryEntry() = vmTest {
+        val oldGps = testCity("gps_old", "Mevcut Konum", latitude = 40.0, longitude = 30.0, isGps = true)
+        val cityA = testCity("a", "A")
+        val deps = TestContainer(
+            cities = FakeCityRepository(listOf(oldGps, cityA), oldGps.id)
+        )
+        deps.cacheStore.entries["gps_old"] = testCached(fetchedAt = 1_000L, temperatureC = 10.0)
+        deps.location.point = GeoPoint(41.01, 28.95)
+        val vm = deps.homeViewModel()
+        try {
+            advanceUntilIdle()
+            assertTrue(vm.cityCaches.value.containsKey("gps_old"))
+
+            vm.useCurrentLocation()
+            advanceUntilIdle()
+
+            assertEquals(listOf("gps_old"), deps.cacheStore.removed)
+            assertFalse(vm.cityCaches.value.containsKey("gps_old"))
+            assertFalse(deps.cacheStore.entries.containsKey("gps_old"))
+            assertEquals(HomeViewModel.GPS_CITY_ID, deps.cities.selectedState.value)
+            assertEquals(HomeViewModel.GPS_CITY_ID, vm.home.value.city?.id)
+            assertEquals("Konum güncellendi.", vm.message.value)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
     fun rainSignal_readsSharedRainSignalForRadarContextLineAndHidesWithoutData() = vmTest {
         val cityA = testCity("a", "İstanbul")
         val deps = TestContainer(cities = FakeCityRepository(listOf(cityA), cityA.id))
