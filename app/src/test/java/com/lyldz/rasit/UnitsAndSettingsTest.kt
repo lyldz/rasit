@@ -218,7 +218,7 @@ class UnitsAndSettingsTest {
 
     @Test
     fun customServerPlaceholder_isNeutralTailnetExample() {
-        assertEquals("https://makine.tailnet.ts.net:8445", ServerDefaults.CUSTOM_SERVER_PLACEHOLDER)
+        assertEquals("https://sunucu.tailnet.ts.net:8445", ServerDefaults.CUSTOM_SERVER_PLACEHOLDER)
         assertTrue(ServerDefaults.CUSTOM_SERVER_PLACEHOLDER.startsWith("https://"))
         assertTrue(ServerDefaults.CUSTOM_SERVER_PLACEHOLDER.endsWith(":8445"))
         // Örnek adres gerçek bir dağıtımı işaret etmez; kullanıcı kendi adresini girer.

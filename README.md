@@ -39,7 +39,7 @@ Sade, reklamsız, takipsiz, Türkçe hava durumu uygulaması (`com.lyldz.rasit`)
 
 Rasıt, Open-Meteo uyumlu kendi HTTPS sunucunuzla çalışabilir (ör. Tailscale üzerinden:
 
-1. Sunucunuzu Open-Meteo uyumlu (`/v1/forecast`, `/v1/air-quality`) ve **HTTPS** olarak yayınlayın (ör. `https://makine.tailnet.ts.net:8445`).
+1. Sunucunuzu Open-Meteo uyumlu (`/v1/forecast`, `/v1/air-quality`) ve **HTTPS** olarak yayınlayın (ör. `https://sunucu.tailnet.ts.net:8445`).
 2. Ayarlar → **Veri sunucusu** → **Kendi Sunucu**'yu seçip adresi kaydedin.
 3. **Bağlantıyı test et** ile erişimi (Tailscale/DNS/TLS/HTTP) ve gecikmeyi ölçün.
 4. Telefonda Tailscale (veya VPN) açık olmalıdır; kapalıysa uygulama "Kendi sunucunuza ulaşılamadı" mesajı ve Ayarlar kısayolu gösterir.

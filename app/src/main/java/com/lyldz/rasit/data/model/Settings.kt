@@ -40,7 +40,7 @@ object ServerDefaults {
      * Kendi sunucu adresi alanının örnek metni. Gerçek bir sunucu adresi değildir;
      * kullanıcı kendi Tailscale/HTTPS adresini girer.
      */
-    const val CUSTOM_SERVER_PLACEHOLDER = "https://makine.tailnet.ts.net:8445"
+    const val CUSTOM_SERVER_PLACEHOLDER = "https://sunucu.tailnet.ts.net:8445"
 }
 
 data class Settings(

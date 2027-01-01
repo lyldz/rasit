@@ -23,7 +23,7 @@ data class ServerProbeResult(
 
 /** Sunucu erişim testi sınırı; üretimde [DefaultServerProbe], testlerde sahte uygulama. */
 interface ServerProbe {
-    /** [baseUrl] (ör. `https://makine.tailnet.ts.net:8445`) erişilebilir mi? */
+    /** [baseUrl] (ör. `https://sunucu.tailnet.ts.net:8445`) erişilebilir mi? */
     suspend fun probe(baseUrl: String): ServerProbeResult
 }
 
