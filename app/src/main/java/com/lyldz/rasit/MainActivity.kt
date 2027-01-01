@@ -42,6 +42,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        restorePendingNotification(savedInstanceState)
         consumeNotificationIntent(intent)
         enableEdgeToEdge()
         setContent {
@@ -88,6 +89,36 @@ class MainActivity : ComponentActivity() {
         val destination = NotificationDeepLink.consumeExtras(
             read = { key -> target.getStringExtra(key) },
             remove = { key -> target.removeExtra(key) }
+        ) ?: return
+        pendingNotification.value = destination
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val pending = pendingNotification.value
+        if (pending == null) {
+            outState.remove(NotificationDeepLink.EXTRA_TARGET_TAB)
+            outState.remove(NotificationDeepLink.EXTRA_CITY_ID)
+        } else {
+            outState.putString(NotificationDeepLink.EXTRA_TARGET_TAB, pending.tab.name)
+            val cityKey = pending.cityKey
+            if (cityKey == null) {
+                outState.remove(NotificationDeepLink.EXTRA_CITY_ID)
+            } else {
+                outState.putString(NotificationDeepLink.EXTRA_CITY_ID, cityKey)
+            }
+        }
+    }
+
+    /**
+     * Tüketilmiş ama iskelet hazır olmadan uygulanmamış bildirim hedefini yeniden oluşturma
+     * sonrasında geri yükler. Yeni bir intent varsa [consumeNotificationIntent] onu ezer.
+     */
+    private fun restorePendingNotification(savedInstanceState: Bundle?) {
+        val state = savedInstanceState ?: return
+        val destination = NotificationDeepLink.parse(
+            state.getString(NotificationDeepLink.EXTRA_TARGET_TAB),
+            state.getString(NotificationDeepLink.EXTRA_CITY_ID)
         ) ?: return
         pendingNotification.value = destination
     }

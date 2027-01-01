@@ -1,6 +1,7 @@
 package com.lyldz.rasit.alerts
 
 import com.lyldz.rasit.data.model.Forecast
+import com.lyldz.rasit.data.model.Minutely15Point
 import com.lyldz.rasit.data.model.Settings
 import com.lyldz.rasit.data.model.TempUnit
 import com.lyldz.rasit.data.weather.ForecastSelector
@@ -203,7 +204,8 @@ object LiveWeatherFormat {
     private data class RainSearch(
         val info: UpcomingRainInfo?,
         val countdownSafe: Boolean,
-        val hasFutureData: Boolean
+        val hasFutureData: Boolean,
+        val ongoingRainType: String? = null
     )
 
     private fun searchUpcomingRain(forecast: Forecast, settings: Settings, now: Long): RainSearch {
@@ -252,10 +254,64 @@ object LiveWeatherFormat {
             minutelyEnd,
             referenceMinute
         ) || hourlyHasCandidates(forecast, hourlyStart, hourlyEnd, referenceMinute)
+        val info = minutely ?: hourly
+        val ongoingRainType = if (countdownSafe && info == null) {
+            findOngoingRainType(forecast, settings, nowLocal)
+        } else {
+            null
+        }
         return RainSearch(
-            info = minutely ?: hourly,
+            info = info,
             countdownSafe = countdownSafe,
-            hasFutureData = hasFutureData
+            hasFutureData = hasFutureData,
+            ongoingRainType = ongoingRainType
+        )
+    }
+
+    /**
+     * Şu anda süren yağışın türünü bulur. Yalnız taze veride çağrılır; bayat veride geçmiş
+     * saatlik/15 dakikalık aralıklar süren yağış kanıtı sayılmaz.
+     */
+    private fun findOngoingRainType(
+        forecast: Forecast,
+        settings: Settings,
+        nowLocal: LocalDateTime
+    ): String? {
+        val currentCode = forecast.current.weatherCode
+        if (RainSignal.isRainWeatherCode(currentCode)) {
+            return RainSignal.rainTypeFor(currentCode)
+        }
+        val threshold = settings.rainThresholdPercent
+        val ongoingMinute = forecast.minutely15.orEmpty()
+            .mapNotNull { point -> minutelyCandidate(point) }
+            .firstOrNull { candidate ->
+                !nowLocal.isBefore(candidate.time) &&
+                    nowLocal.isBefore(candidate.time.plusMinutes(15)) &&
+                    qualifiesMinutely(candidate, threshold)
+            }
+        if (ongoingMinute != null) return RainSignal.rainTypeFor(ongoingMinute.code)
+        val ongoingHour = ForecastSelector.next24Hours(forecast).firstOrNull { hour ->
+            val time = WeatherInsights.parseIsoDateTime(hour.time) ?: return@firstOrNull false
+            !nowLocal.isBefore(time) &&
+                nowLocal.isBefore(time.plusHours(1)) &&
+                RainSignal.qualifies(hour, threshold)
+        }
+        return ongoingHour?.let { RainSignal.rainTypeFor(it.weatherCode) }
+    }
+
+    private fun minutelyCandidate(point: Minutely15Point): MinutelyRainCandidate? {
+        val clean = point.sanitized() ?: return null
+        val time = WeatherInsights.parseIsoDateTime(clean.time) ?: return null
+        val mm = clean.precipitationMm?.takeIf { it.isFinite() && it >= 0.0 }
+        val probability = clean.precipitationProbability?.takeIf { it in 0..100 }
+        val code = clean.weatherCode?.takeIf { it in 0..99 }
+        if (mm == null && probability == null && code == null) return null
+        return MinutelyRainCandidate(
+            time = time,
+            rawTime = clean.time,
+            mm = mm,
+            probability = probability,
+            code = code
         )
     }
 
@@ -272,23 +328,13 @@ object LiveWeatherFormat {
         if (minutely.isEmpty()) return null
         val threshold = settings.rainThresholdPercent
         val candidates = minutely.mapNotNull { point ->
-            val clean = point.sanitized() ?: return@mapNotNull null
-            val time = WeatherInsights.parseIsoDateTime(clean.time) ?: return@mapNotNull null
+            val candidate = minutelyCandidate(point) ?: return@mapNotNull null
+            val time = candidate.time
             if (time.isBefore(referenceMinute) ||
                 time.isBefore(windowStart) ||
                 !time.isBefore(windowEnd)
             ) return@mapNotNull null
-            val mm = clean.precipitationMm?.takeIf { it.isFinite() && it >= 0.0 }
-            val probability = clean.precipitationProbability?.takeIf { it in 0..100 }
-            val code = clean.weatherCode?.takeIf { it in 0..99 }
-            if (mm == null && probability == null && code == null) return@mapNotNull null
-            MinutelyRainCandidate(
-                time = time,
-                rawTime = clean.time,
-                mm = mm,
-                probability = probability,
-                code = code
-            )
+            candidate
         }
         val rainPoints = candidates.filter { qualifiesMinutely(it, threshold) }
         val first = rainPoints.minByOrNull { it.time } ?: return null
@@ -383,6 +429,10 @@ object LiveWeatherFormat {
     private fun pendingRainLabel(rainType: String): String =
         if (rainType == "kar") "Kar bekleniyor" else "Yağmur bekleniyor"
 
+    /** Taze veride süren (başlangıcı geçmişte kalmış) yağış için etiket. */
+    private fun ongoingRainLabel(rainType: String): String =
+        if (rainType == "kar") "Kar sürüyor" else "Yağış sürüyor"
+
     fun build(
         forecast: Forecast,
         cityName: String,
@@ -397,12 +447,14 @@ object LiveWeatherFormat {
         val rainClock = upcomingRain?.clock?.takeIf { showCountdown }
         val rainProbability = upcomingRain?.probability?.takeIf { showCountdown }
         val pendingLabel = upcomingRain?.takeIf { !showCountdown }?.let { pendingRainLabel(it.rainType) }
+        val ongoingLabel = search.ongoingRainType?.let { ongoingRainLabel(it) }
         val rainUnknown = upcomingRain == null && !search.countdownSafe && !search.hasFutureData
 
         val condition = WeatherCodes.describe(current.weatherCode)
         val title = when {
             rainClock != null -> "$cityName · $condition · Yağış $rainClock"
             pendingLabel != null -> "$cityName · $condition · $pendingLabel"
+            ongoingLabel != null -> "$cityName · $condition · $ongoingLabel"
             rainUnknown -> "$cityName · $condition"
             else -> "$cityName · $condition · Yağış yok"
         }
@@ -419,6 +471,8 @@ object LiveWeatherFormat {
                 if (rainProbability != null) append(" · %").append(rainProbability)
             } else if (pendingLabel != null) {
                 append(" · ").append(pendingLabel)
+            } else if (ongoingLabel != null) {
+                append(" · ").append(ongoingLabel)
             }
         }
 

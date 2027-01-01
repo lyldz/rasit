@@ -200,7 +200,7 @@ class LiveWeatherProgressTest {
         assertTrue(content.text.contains("Yağış 12:45 · %90"))
         assertFalse(content.text.contains("Yağışa"))
 
-        // Yağış tam şu an başlıyorsa ilerleyiş 100 ve kısa çip "Şimdi".
+        // Yağış tam şu an başlıyorsa ilerleyiş 100 ve kısa çip sabit saati ("12:30") gösterir.
         val nowRain = forecast(
             hours,
             minutely = listOf(minutes(0, 0.6, 80, 61))
