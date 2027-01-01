@@ -90,7 +90,7 @@ class WeatherRefreshWorkerTest {
             city = ankara,
             cachedForecast = ankaraForecast
         )
-        assertEquals(LiveWeatherUpdate.Show(ankaraForecast, "Ankara"), update)
+        assertEquals(LiveWeatherUpdate.Show(ankaraForecast, "Ankara", ankara.id), update)
     }
 
     @Test
@@ -116,6 +116,7 @@ class WeatherRefreshWorkerTest {
         )
         val show = update as LiveWeatherUpdate.Show
         assertEquals("Ankara", show.cityName)
+        assertEquals(ankara.id, show.cityId)
         assertEquals(ankaraForecast, show.forecast)
         assertTrue("İstanbul adı taşınmamalı", !show.cityName.contains("İstanbul"))
     }

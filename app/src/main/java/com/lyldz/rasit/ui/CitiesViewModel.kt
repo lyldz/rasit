@@ -51,8 +51,12 @@ class CitiesViewModel(
     private val weatherRepository: WeatherRepository
 ) : ViewModel() {
 
-    val cities: StateFlow<List<SavedCity>> = cityRepository.cities
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    private val _cities = MutableStateFlow<List<SavedCity>>(emptyList())
+    val cities: StateFlow<List<SavedCity>> = _cities.asStateFlow()
+
+    /** Kayıtlı şehirler depodan en az bir kez okundu mu? (bildirim şehir eşlemesi için) */
+    private val _citiesLoaded = MutableStateFlow(false)
+    val citiesLoaded: StateFlow<Boolean> = _citiesLoaded.asStateFlow()
 
     val selectedCityId: StateFlow<String?> = cityRepository.selectedCityId
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -85,9 +89,19 @@ class CitiesViewModel(
 
     init {
         viewModelScope.launch {
-            // Kayıtlı liste değiştikçe (ekleme/silme/sıralama) önce önbellekten anlık özet
-            // türet, sonra tek bir batch istekle yenile. Aynı anda tek özet isteği çalışır.
-            cities.collect { currentCities -> onCitiesChanged(currentCities) }
+            try {
+                // Kayıtlı liste değiştikçe (ekleme/silme/sıralama) önce önbellekten anlık özet
+                // türet, sonra tek bir batch istekle yenile. Aynı anda tek özet isteği çalışır.
+                cityRepository.cities.collect { currentCities ->
+                    _cities.value = currentCities
+                    _citiesLoaded.value = true
+                    onCitiesChanged(currentCities)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _citiesLoaded.value = true
+            }
         }
     }
 

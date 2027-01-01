@@ -132,10 +132,10 @@ class LiveWeatherProgressTest {
         assertEquals(30L, content.rainEtaMinutes)
         assertEquals(LiveWeatherProgressMode.RAIN_COUNTDOWN, content.progressMode)
         assertEquals(92, content.progress)
-        assertEquals("30 dk", content.shortCriticalText)
+        assertEquals("13:00", content.shortCriticalText)
         assertTrue(content.shortCriticalText.length <= 7)
         assertTrue(content.text.contains("Yağış 13:00 · %70"))
-        assertTrue(content.text.contains("Yağışa 30 dk"))
+        assertFalse(content.text.contains("Yağışa"))
 
         // 12:30 → 14:00: 90 dk sonra yağış; çip bir saatin üstünde sıcaklığa döner.
         val later = (0 until 12).map { index ->
@@ -146,7 +146,8 @@ class LiveWeatherProgressTest {
         assertEquals(LiveWeatherProgressMode.RAIN_COUNTDOWN, laterContent.progressMode)
         assertEquals(75, laterContent.progress)
         assertEquals("14°", laterContent.shortCriticalText)
-        assertTrue(laterContent.text.contains("Yağışa 1 sa 30 dk"))
+        assertTrue(laterContent.text.contains("Yağış 14:00 · %80"))
+        assertFalse(laterContent.text.contains("Yağışa"))
     }
 
     @Test
@@ -164,9 +165,10 @@ class LiveWeatherProgressTest {
         assertEquals(60L, content.rainEtaMinutes)
         assertEquals(LiveWeatherProgressMode.RAIN_COUNTDOWN, content.progressMode)
         assertEquals(83, content.progress)
-        assertEquals("1 sa", content.shortCriticalText)
+        assertEquals("13:00", content.shortCriticalText)
         assertTrue(content.shortCriticalText.length <= 7)
-        assertTrue(content.text.contains("Yağışa 1 sa"))
+        assertEquals("Ankara · Parçalı bulutlu · Yağış 13:00", content.title)
+        assertFalse(content.text.contains("Yağışa"))
     }
 
     @Test
@@ -194,11 +196,11 @@ class LiveWeatherProgressTest {
         assertEquals(15L, content.rainEtaMinutes)
         assertEquals(LiveWeatherProgressMode.RAIN_COUNTDOWN, content.progressMode)
         assertEquals(96, content.progress)
-        assertEquals("15 dk", content.shortCriticalText)
+        assertEquals("12:45", content.shortCriticalText)
         assertTrue(content.text.contains("Yağış 12:45 · %90"))
-        assertTrue(content.text.contains("Yağışa 15 dk"))
+        assertFalse(content.text.contains("Yağışa"))
 
-        // Yağış tam şu an başlıyorsa ilerleyiş 100 ve kısa çip "Şimdi".
+        // Yağış tam şu an başlıyorsa ilerleyiş 100 ve kısa çip sabit saati ("12:30") gösterir.
         val nowRain = forecast(
             hours,
             minutely = listOf(minutes(0, 0.6, 80, 61))
@@ -207,8 +209,9 @@ class LiveWeatherProgressTest {
         assertEquals(0L, nowContent.rainEtaMinutes)
         assertEquals(LiveWeatherProgressMode.RAIN_COUNTDOWN, nowContent.progressMode)
         assertEquals(100, nowContent.progress)
-        assertEquals("Şimdi", nowContent.shortCriticalText)
+        assertEquals("12:30", nowContent.shortCriticalText)
         assertTrue(nowContent.shortCriticalText.length <= 7)
+        assertTrue(nowContent.text.contains("Yağış 12:30"))
     }
 
     @Test
@@ -262,10 +265,10 @@ class LiveWeatherProgressTest {
         assertEquals(20L, mmContent.rainEtaMinutes)
         assertNull(mmContent.rainProbability)
         assertEquals(LiveWeatherProgressMode.RAIN_COUNTDOWN, mmContent.progressMode)
-        assertEquals("20 dk", mmContent.shortCriticalText)
+        assertEquals("12:50", mmContent.shortCriticalText)
         assertTrue(mmContent.text.contains("Yağış 12:50"))
         assertFalse(mmContent.text.contains("%"))
-        assertTrue(mmContent.text.contains("Yağışa 20 dk"))
+        assertFalse(mmContent.text.contains("Yağışa"))
     }
 
     // ------------------------------------------------------------------ Kısa metin ve güvenlik
@@ -465,7 +468,8 @@ class LiveWeatherProgressTest {
         assertEquals(14L, content.rainEtaMinutes)
         assertEquals(LiveWeatherProgressMode.RAIN_COUNTDOWN, content.progressMode)
         assertEquals(96, content.progress)
-        assertEquals("14 dk", content.shortCriticalText)
+        assertEquals("12:45", content.shortCriticalText)
+        assertFalse(content.text.contains("Yağışa"))
     }
 
     // ------------------------------------------------------------------ HyperOS 3 / API 36 dalları

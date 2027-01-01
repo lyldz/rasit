@@ -20,7 +20,12 @@ import com.lyldz.rasit.data.model.Settings
 interface NotificationHelper {
     fun ensureChannel()
 
-    fun showLiveWeather(forecast: Forecast, cityName: String, settings: Settings)
+    fun showLiveWeather(
+        forecast: Forecast,
+        cityName: String,
+        settings: Settings,
+        cityId: String? = null
+    )
 
     fun cancelLiveWeather()
 
@@ -68,7 +73,12 @@ class AndroidNotificationHelper(private val context: Context) : NotificationHelp
      * Canlı hava durumu bildirimini günceller; kapalıysa veya izin yoksa kaldırır/atlar.
      * API 36+ cihazlarda Android Canlı Güncellemeler API'si, alt sürümlerde sessiz sürekli bildirim kullanılır.
      */
-    override fun showLiveWeather(forecast: Forecast, cityName: String, settings: Settings) {
+    override fun showLiveWeather(
+        forecast: Forecast,
+        cityName: String,
+        settings: Settings,
+        cityId: String?
+    ) {
         if (!settings.liveNotificationEnabled || !hasPermission() || !areNotificationsEnabled()) {
             cancelLiveWeather()
             return
@@ -76,7 +86,7 @@ class AndroidNotificationHelper(private val context: Context) : NotificationHelp
         ensureChannel()
         val content = LiveWeatherFormat.build(forecast, cityName, settings)
         runCatching {
-            LiveWeatherNotification.show(context, LIVE_CHANNEL_ID, content)
+            LiveWeatherNotification.show(context, LIVE_CHANNEL_ID, content, cityId)
         }
     }
 
@@ -87,8 +97,14 @@ class AndroidNotificationHelper(private val context: Context) : NotificationHelp
     override fun notifyAlert(alert: WeatherAlert) {
         if (!hasPermission()) return
         ensureChannel()
+        val destination = NotificationDeepLink.forAlert(alert.kind, alert.cityKey)
         val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+            NotificationDeepLink.extrasFor(destination).forEach { (key, value) ->
+                putExtra(key, value)
+            }
         }
         val pending = PendingIntent.getActivity(
             context,

@@ -50,6 +50,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lyldz.rasit.alerts.NotificationDeepLink
+import com.lyldz.rasit.alerts.NotificationDestination
 import com.lyldz.rasit.ui.components.Hairline
 import com.lyldz.rasit.ui.components.LineIcon
 import com.lyldz.rasit.ui.components.LineIconKind
@@ -74,18 +76,42 @@ fun RasitApp(
     homeViewModel: HomeViewModel,
     radarViewModel: RadarViewModel,
     citiesViewModel: CitiesViewModel,
-    settingsViewModel: SettingsViewModel
+    settingsViewModel: SettingsViewModel,
+    pendingNotification: NotificationDestination? = null,
+    onNotificationConsumed: () -> Unit = {}
 ) {
     val settings by settingsViewModel.settings.collectAsStateWithLifecycle()
     val settingsLoaded by settingsViewModel.settingsLoaded.collectAsStateWithLifecycle()
     val homeMessage by homeViewModel.message.collectAsStateWithLifecycle()
     val citiesMessage by citiesViewModel.message.collectAsStateWithLifecycle()
+    val cities by citiesViewModel.cities.collectAsStateWithLifecycle()
+    val citiesLoaded by citiesViewModel.citiesLoaded.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     // "Tanıtımı yeniden gör" (Ayarlar) için; ilk açılış `settings.onboardingCompleted` ile yönetilir.
     var showOnboarding by rememberSaveable { mutableStateOf(false) }
     // Sekme durumu AppScaffold'un üstünde tutulur: onboarding "Tanıtımı yeniden gör" ile
     // açıldığında AppScaffold kompozisyondan çıkar; kapanınca kullanıcı aynı sekmeye döner.
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+    val onboardingNeeded = !settings.onboardingCompleted || showOnboarding
+    LaunchedEffect(
+        pendingNotification,
+        settingsLoaded,
+        onboardingNeeded,
+        citiesLoaded,
+        cities
+    ) {
+        val destination = pendingNotification ?: return@LaunchedEffect
+        // Splash veya onboarding sürerken isteği bırakma: iskelet görününce uygula.
+        if (!settingsLoaded || onboardingNeeded) return@LaunchedEffect
+        if (destination.cityKey != null) {
+            // Soğuk açılışta kayıtlı şehirler henüz okunmadıysa gelince tekrar dene.
+            if (!citiesLoaded) return@LaunchedEffect
+            val matched = NotificationDeepLink.resolveCity(cities, destination.cityKey)
+            if (matched != null) citiesViewModel.selectCity(matched.id)
+        }
+        tab = destination.tab
+        onNotificationConsumed()
+    }
     LaunchedEffect(homeMessage) {
         val current = homeMessage
         if (current != null) {
@@ -102,7 +128,6 @@ fun RasitApp(
     }
     RasitTheme(themeMode = settings.theme) {
         val palette = LocalRasitPalette.current
-        val onboardingNeeded = !settings.onboardingCompleted || showOnboarding
         when {
             // DataStore'dan ilk gerçek ayarlar gelene kadar nötr tema zemini: her açılışta
             // bir an onboarding görünmesini (flicker) engeller; `Settings()` varsayılanı

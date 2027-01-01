@@ -201,7 +201,8 @@ class HomeViewModel(
                 notificationHelper.showLiveWeather(
                     forecast = cached.forecast,
                     cityName = city.name,
-                    settings = settingsRepository.settings.first()
+                    settings = settingsRepository.settings.first(),
+                    cityId = city.id
                 )
             }
             refreshCity(city)
@@ -228,7 +229,8 @@ class HomeViewModel(
             notificationHelper.showLiveWeather(
                 forecast = outcome.cached.forecast,
                 cityName = city.name,
-                settings = settingsNow
+                settings = settingsNow,
+                cityId = city.id
             )
         } else if (outcome.error != null && cached == null) {
             // P1-01: gösterilecek veri yokken eski/başka şehrin canlı bildirimi kalmasın.
@@ -295,7 +297,8 @@ class HomeViewModel(
         notificationHelper.showLiveWeather(
             forecast = cached.forecast,
             cityName = city.name,
-            settings = currentSettings
+            settings = currentSettings,
+            cityId = city.id
         )
     }
 

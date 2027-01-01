@@ -305,7 +305,12 @@ class FakeAlertStateStore(var state: AlertState = AlertState()) : AlertStateStor
 }
 
 class FakeNotificationHelper : NotificationHelper {
-    data class LiveShow(val forecast: Forecast, val cityName: String, val settings: Settings)
+    data class LiveShow(
+        val forecast: Forecast,
+        val cityName: String,
+        val settings: Settings,
+        val cityId: String?
+    )
 
     val channelEnsured = AtomicInteger(0)
     val liveShows = CopyOnWriteArrayList<LiveShow>()
@@ -316,8 +321,13 @@ class FakeNotificationHelper : NotificationHelper {
         channelEnsured.incrementAndGet()
     }
 
-    override fun showLiveWeather(forecast: Forecast, cityName: String, settings: Settings) {
-        liveShows += LiveShow(forecast, cityName, settings)
+    override fun showLiveWeather(
+        forecast: Forecast,
+        cityName: String,
+        settings: Settings,
+        cityId: String?
+    ) {
+        liveShows += LiveShow(forecast, cityName, settings, cityId)
     }
 
     override fun cancelLiveWeather() {
